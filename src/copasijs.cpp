@@ -339,6 +339,8 @@ void setGroupFromJson(CCopasiParameterGroup* pGroup, ordered_json& settings)
   }
 }
 
+static CFitProblem* getFitProblem();
+
 bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& settings)
 {
   if (pGroup == nullptr)
@@ -346,57 +348,52 @@ bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& s
 
   auto* optItem = dynamic_cast<COptItem*>(pGroup);
   auto* fitItem = dynamic_cast<CFitItem*>(pGroup);
-  
-  if (optItem == nullptr && fitItem == nullptr)
+
+  if (optItem == nullptr)
     return false;
 
-  // set "lower"
+  // set "lower" / "upper": a number, or a string (e.g. "-inf", "inf" or a CN).
+  // null (what a non-finite bound serializes to) leaves the bound unchanged.
   if (settings.contains("lower"))
   {
-    if (settings["lower"].is_number())
-    {
-      optItem->setLowerBound(settings["lower"].get<double>());     
-    }
-    else {
-      optItem->setLowerBound(CRegisteredCommonName(settings["lower"].get<std::string>()));
-    }
+    const auto& lower = settings["lower"];
+    if (lower.is_number())
+      optItem->setLowerBound(lower.get<double>());
+    else if (lower.is_string())
+      optItem->setLowerBound(CRegisteredCommonName(lower.get<std::string>()));
   }
 
-  // set "upper"
   if (settings.contains("upper"))
   {
-    if (settings["upper"].is_number())
+    const auto& upper = settings["upper"];
+    if (upper.is_number())
+      optItem->setUpperBound(upper.get<double>());
+    else if (upper.is_string())
+      optItem->setUpperBound(CRegisteredCommonName(upper.get<std::string>()));
+  }
+
+  if (settings.contains("start") && settings["start"].is_number())
+    optItem->setStartValue(settings["start"].get<double>());
+
+  // "affected" holds experiment names (as returned by getFitItems), but
+  // CFitItem stores experiment keys: translate names to keys.
+  if (fitItem != nullptr && settings.contains("affected") && settings["affected"].is_array())
+  {
+    auto* problem = getFitProblem();
+    auto* experiments = problem != nullptr ? &problem->getExperimentSet() : nullptr;
+
+    for (const auto& entry : settings["affected"])
     {
-      optItem->setUpperBound(settings["upper"].get<double>());
+      if (!entry.is_string())
+        continue;
+
+      std::string value = entry.get<std::string>();
+      const CExperiment* experiment = experiments != nullptr ? experiments->getExperiment(value) : nullptr;
+      fitItem->addExperiment(experiment != nullptr ? experiment->CCopasiParameter::getKey() : value);
     }
-    else {
-      optItem->setUpperBound(CRegisteredCommonName(settings["upper"].get<std::string>()));
-    }
   }
 
-  // start 
-  if (settings.contains("start"))
-  {
-      optItem->setStartValue(settings["start"].get<double>());
-  }
-
-  // if affected in there and fitItem
-  if (fitItem != nullptr && settings.contains("affected"))
-  {
-     // loop over the strings in affected
-      if (settings["affected"].is_array())
-      {
-          std::vector<std::string> affected;
-          for (const auto& item : settings["affected"])
-          {
-              if (item.is_string())
-              {
-                  fitItem->addExperiment(item.get<std::string>());
-              }
-          }
-      }
-  }
-
+  return true;
 }
 
 int initCps()

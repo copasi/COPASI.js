@@ -255,7 +255,8 @@ export default class COPASI {
     runLNA(useInitialValues?: boolean): boolean;
 
     runOptimization(useInitialValues?: boolean): boolean;
-    readonly optItems: object;
+    optItems: object;
+    optConstraints: object;
     readonly optSolution: object;
     readonly optStatistic: object;
 
@@ -264,7 +265,8 @@ export default class COPASI {
     readonly fischerInformationMatrix: object;
     readonly indent: number;
     readonly fitSolution: object;
-    readonly fitItems: object;
+    fitItems: object;
+    fitConstraints: object;
     readonly fitStatistic: object;
 
     runTask(taskName: string, useInitialValues?: boolean): boolean;

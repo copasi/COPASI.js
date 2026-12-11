@@ -297,6 +297,22 @@ bool runOptimization(bool useInitialValues=true);
 /// @return JSON array with the names of the optimization items
 std::string getOptItems();
 
+/// @brief sets the optimization items from a JSON string
+/// @param json the JSON string with the optimization items
+/// @return boolean indicating success
+bool setOptItems(const std::string& json);
+
+
+/// @brief  returns the names of the optimization constraints as JSON string
+/// @return JSON array with the names of the optimization constraints
+std::string getOptConstraints();
+
+/// @brief sets the optimization constraints from a JSON string
+/// @param json the JSON string with the optimization constraints
+/// @return boolean indicating success
+bool setOptConstraints(const std::string& json);
+
+
 /// @brief returns the solution found for the optimization parameters as JSON string
 /// @return JSON array with name, lower, upper, and sol for each parameter
 ///
@@ -389,6 +405,20 @@ std::string getFim();
 /// @brief returns the names of the fit items as JSON string
 /// @return JSON array with the names of the fit items
 std::string getFitItems();
+
+/// @brief sets the fit items from a JSON string
+/// @param json the JSON string with the fit items
+/// @return boolean indicating success
+bool setFitItems(const std::string& json);
+
+/// @brief returns the names of the fit constraints as JSON string
+/// @return JSON array with the names of the fit constraints
+std::string getFitConstraints();
+
+/// @brief sets the fit constraints from a JSON string
+/// @param json the JSON string with the fit constraints
+/// @return boolean indicating success
+bool setFitConstraints(const std::string& json);
 
 /// @brief runs a simulation and returns the result as json string
 /// @param yaml the yaml string with the simulation settings and possibly 
@@ -923,6 +953,8 @@ nlohmann::ordered_json convertGroupToJson(CCopasiParameterGroup* pGroup, bool ba
 /// @param settings the json object with values to change
 void setGroupFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& settings);
 
+bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& settings);
+
 /// @brief converts a data handler to a json object
 /// @param includeData when false, numeric columns are omitted
 nlohmann::ordered_json convertDataHandlerToJSON(const CDataHandler& dh, bool includeData = true);
@@ -972,7 +1004,7 @@ CDataObject* resolveMcaObject(const std::string& item);
 std::string expressionToString(const CExpression *expr);
 std::string expressionToString(const std::string &infix);
 
-void addItemsToArray(nlohmann::ordered_json &jsonArray, const std::vector<COptItem *> &items);
+void addItemsToArray(nlohmann::ordered_json &jsonArray, const std::vector<COptItem *> &items, bool includeStart=true);
 
 #pragma endregion
 

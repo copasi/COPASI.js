@@ -955,6 +955,30 @@ class COPASI {
         return JSON.parse(this.Module.getOptItems());
     }
 
+    set optItems(jsonString) {
+        // serialize the input if it is an object
+        if (typeof jsonString !== "string") {
+            jsonString = JSON.stringify(jsonString);
+        }    
+        return this.Module.setOptItems(jsonString);
+    }
+
+    /** 
+     * The optimization constraints as object.
+     * @type {object}
+     */
+    get optConstraints() {
+        return JSON.parse(this.Module.getOptConstraints());
+    }
+
+    set optConstraints(jsonString) {
+        // serialize the input if it is an object
+        if (typeof jsonString !== "string") {
+            jsonString = JSON.stringify(jsonString);
+        }    
+        return this.Module.setOptConstraints(jsonString);
+    }
+
     /**
      * The optimization solution.
      *
@@ -1191,6 +1215,30 @@ class COPASI {
      */
     get fitItems() {
         return JSON.parse(this.Module.getFitItems());
+    }
+
+    set fitItems(jsonString) {
+        // serialize the input if it is an object
+        if (typeof jsonString !== "string") {
+            jsonString = JSON.stringify(jsonString);
+        }    
+        return this.Module.setFitItems(jsonString);
+    }
+    
+    /**
+     * The fit constraints as object.
+     * @type {object}
+     */
+    get fitConstraints() {
+        return JSON.parse(this.Module.getFitConstraints());
+    }
+
+    set fitConstraints(jsonString) {
+        // serialize the input if it is an object
+        if (typeof jsonString !== "string") {
+            jsonString = JSON.stringify(jsonString);
+        }    
+        return this.Module.setFitConstraints(jsonString);
     }
 
     /**

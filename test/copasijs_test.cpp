@@ -604,6 +604,31 @@ TEST_CASE("Test Parameter Estimation", "[copasijs][parameter_estimation]")
     REQUIRE(!fitStatistic.empty());
 }
 
+TEST_CASE("Test editing of optItems", "[copasijs][parameter_estimation][items]")
+{
+  Instance instance;
+  std::string model = loadCombineArchive(getTestFile("../example_files/schaber1.omex"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  auto fitItems = getFitItems();
+  REQUIRE(!fitItems.empty());
+
+  // now set the fit items to an empty array
+  REQUIRE(setFitItems("[]"));
+
+  // now it should have changed 
+  auto newFitItems = getFitItems();
+  REQUIRE(newFitItems == "[]");
+
+  // now set the fit items back to the original
+  REQUIRE(setFitItems(fitItems));
+
+  // now it should have changed back
+  auto restoredFitItems = getFitItems();
+  REQUIRE(restoredFitItems == fitItems);
+
+}
 
 TEST_CASE("Test PE omex", "[copasijs][parameter_estimation][omex]")
 {

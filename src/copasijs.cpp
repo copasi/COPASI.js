@@ -339,6 +339,66 @@ void setGroupFromJson(CCopasiParameterGroup* pGroup, ordered_json& settings)
   }
 }
 
+bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& settings)
+{
+  if (pGroup == nullptr)
+    return false;
+
+  auto* optItem = dynamic_cast<COptItem*>(pGroup);
+  auto* fitItem = dynamic_cast<CFitItem*>(pGroup);
+  
+  if (optItem == nullptr && fitItem == nullptr)
+    return false;
+
+  // set "lower"
+  if (settings.contains("lower"))
+  {
+    if (settings["lower"].is_number())
+    {
+      optItem->setLowerBound(settings["lower"].get<double>());     
+    }
+    else {
+      optItem->setLowerBound(CRegisteredCommonName(settings["lower"].get<std::string>()));
+    }
+  }
+
+  // set "upper"
+  if (settings.contains("upper"))
+  {
+    if (settings["upper"].is_number())
+    {
+      optItem->setUpperBound(settings["upper"].get<double>());
+    }
+    else {
+      optItem->setUpperBound(CRegisteredCommonName(settings["upper"].get<std::string>()));
+    }
+  }
+
+  // start 
+  if (settings.contains("start"))
+  {
+      optItem->setStartValue(settings["start"].get<double>());
+  }
+
+  // if affected in there and fitItem
+  if (fitItem != nullptr && settings.contains("affected"))
+  {
+     // loop over the strings in affected
+      if (settings["affected"].is_array())
+      {
+          std::vector<std::string> affected;
+          for (const auto& item : settings["affected"])
+          {
+              if (item.is_string())
+              {
+                  fitItem->addExperiment(item.get<std::string>());
+              }
+          }
+      }
+  }
+
+}
+
 int initCps()
 {
   CRootContainer::init(0, nullptr);
@@ -3540,7 +3600,7 @@ bool runOptimization(bool useInitialValues)
   return true;
 }
 
-void addItemsToArray(ordered_json& result, const std::vector<COptItem*>& items)
+void addItemsToArray(ordered_json& result, const std::vector<COptItem*>& items, bool includeStart)
 {
   for (const auto* item : items)
   {
@@ -3558,7 +3618,8 @@ void addItemsToArray(ordered_json& result, const std::vector<COptItem*>& items)
     ordered_json entry;
     entry["lower"] = optBoundToDouble(item->getLowerBound());
     entry["upper"] = optBoundToDouble(item->getUpperBound());
-    entry["start"] = item->getStartValue();
+    if (includeStart)
+      entry["start"] = item->getStartValue();
     entry["name"] = name;
     entry["object_cn"] = item->getObjectCN();
 
@@ -3584,6 +3645,126 @@ std::string getOptItems()
 
   return result.dump(mIndent);
 }
+
+bool setOptItems(const std::string& jsonString)
+{
+  // parse the JSON and set the fit items accordingly
+  auto* problem = getOptProblem();
+  if (!problem)
+    return false;
+
+  ordered_json jsonItems;
+  try
+  {
+    jsonItems = ordered_json::parse(jsonString);
+  }
+  catch (const std::exception& e)
+  {
+    return false;
+  }
+
+  // remove existing
+  while (problem->getOptItemSize() > 0)
+    problem->removeOptItem(0);
+
+  for (auto& jsonItem : jsonItems)
+  {
+    // if object_cn is not present, resolve the display name to a common name
+    auto cn = jsonItem.value("object_cn", "");
+    if (cn.empty() && jsonItem.contains("name") && pDataModel)
+    {
+      auto name = jsonItem["name"].get<std::string>();
+      // use findObjectByDisplayName to resolve the name to a common name
+      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
+
+      if (obj && obj->getObjectType() != "Reference")
+      {
+        obj = obj->getValueObject();
+      }
+
+      if (obj)
+        cn = obj->getCN();
+
+    }
+
+    if (cn.empty())
+      continue;
+
+    auto& item = problem->addOptItem(CRegisteredCommonName(cn));
+    setOptItemFromJson(&item, jsonItem);
+  }
+
+
+  return true;
+}
+
+std::string getOptConstraints()
+{
+  auto* problem = getOptProblem();
+
+  ordered_json result = ordered_json::array();
+
+  if (problem == nullptr)
+    return result.dump(mIndent);
+
+  const auto& items = problem->getConstraintList();
+  addItemsToArray(result, items, false);
+
+  return result.dump(mIndent);
+}
+
+bool setOptConstraints(const std::string& jsonString)
+{
+  // parse the JSON and set the fit items accordingly
+  auto* problem = getOptProblem();
+  if (!problem)
+    return false;
+
+  ordered_json jsonItems;
+  try
+  {
+    jsonItems = ordered_json::parse(jsonString);
+  }
+  catch (const std::exception& e)
+  {
+    return false;
+  }
+
+  // remove existing
+  while (problem->getConstraintList().size() > 0)
+    problem->removeOptConstraint(0);
+
+  for (auto& jsonItem : jsonItems)
+  {
+    // if object_cn is not present, resolve the display name to a common name
+    auto cn = jsonItem.value("object_cn", "");
+    if (cn.empty() && jsonItem.contains("name") && pDataModel)
+    {
+      auto name = jsonItem["name"].get<std::string>();
+      // use findObjectByDisplayName to resolve the name to a common name
+      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
+
+      if (obj && obj->getObjectType() != "Reference")
+      {
+        obj = obj->getValueObject();
+      }
+
+      if (obj)
+        cn = obj->getCN();
+
+    }
+
+    if (cn.empty())
+      continue;
+
+    auto& item = problem->addOptConstraint(CRegisteredCommonName(cn));
+    setOptItemFromJson(&item, jsonItem);
+  }
+
+
+  return true;
+}
+
 
 std::string getOptSolution()
 {
@@ -3774,6 +3955,125 @@ std::string getFitItems()
   addItemsToArray(result, items);
 
   return result.dump(mIndent);
+}
+
+bool setFitItems(const std::string& jsonString)
+{
+  // parse the JSON and set the fit items accordingly
+  auto* problem = getFitProblem();
+  if (!problem)
+    return false;
+
+  ordered_json jsonItems;
+  try
+  {
+    jsonItems = ordered_json::parse(jsonString);
+  }
+  catch (const std::exception& e)
+  {
+    return false;
+  }
+
+  // remove existing
+  while (problem->getOptItemSize() > 0)
+    problem->removeOptItem(0);
+
+  for (auto& jsonItem : jsonItems)
+  {
+    // if object_cn is not present, resolve the display name to a common name
+    auto cn = jsonItem.value("object_cn", "");
+    if (cn.empty() && jsonItem.contains("name") && pDataModel)
+    {
+      auto name = jsonItem["name"].get<std::string>();
+      // use findObjectByDisplayName to resolve the name to a common name
+      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
+
+      if (obj && obj->getObjectType() != "Reference")
+      {
+        obj = obj->getValueObject();
+      }
+
+      if (obj)
+        cn = obj->getCN();
+
+    }
+
+    if (cn.empty())
+      continue;
+
+    auto& item = problem->addFitItem(CRegisteredCommonName(cn));
+    setOptItemFromJson(&item, jsonItem);
+  }
+
+
+  return true;
+}
+
+std::string getFitConstraints()
+{
+  auto* problem = getFitProblem();
+
+  ordered_json result = ordered_json::array();
+
+  if (problem == nullptr)
+    return result.dump(mIndent);
+
+  const auto& items = problem->getConstraintList();
+  addItemsToArray(result, items, false);
+
+  return result.dump(mIndent);
+}
+
+bool setFitConstraints(const std::string& jsonString)
+{
+  // parse the JSON and set the fit items accordingly
+  auto* problem = getFitProblem();
+  if (!problem)
+    return false;
+
+  ordered_json jsonItems;
+  try
+  {
+    jsonItems = ordered_json::parse(jsonString);
+  }
+  catch (const std::exception& e)
+  {
+    return false;
+  }
+
+  // remove existing
+  while (problem->getConstraintList().size() > 0)
+    problem->removeOptConstraint(0);
+
+  for (auto& jsonItem : jsonItems)
+  {
+    // if object_cn is not present, resolve the display name to a common name
+    auto cn = jsonItem.value("object_cn", "");
+    if (cn.empty() && jsonItem.contains("name") && pDataModel)
+    {
+      auto name = jsonItem["name"].get<std::string>();
+      // use findObjectByDisplayName to resolve the name to a common name
+      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
+
+      if (obj && obj->getObjectType() != "Reference")
+      {
+        obj = obj->getValueObject();
+      }
+
+      if (obj)
+        cn = obj->getCN();
+
+    }
+
+    if (cn.empty())
+      continue;
+
+    auto& item = problem->addFitConstraint(CRegisteredCommonName(cn));
+    setOptItemFromJson(&item, jsonItem);
+  }
+
+
+  return true;
 }
 
 std::string getFitStatistic()
@@ -4957,6 +5257,9 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("runParameterEstimation", &runParameterEstimation);
   emscripten::function("getFitSolution", &getFitSolution);
   emscripten::function("getFitItems", &getFitItems);
+  emscripten::function("getFitConstraints", &getFitConstraints);
+  emscripten::function("setFitItems", &setFitItems);
+  emscripten::function("setFitConstraints", &setFitConstraints);
   emscripten::function("getFitStatistic", &getFitStatistic);
   emscripten::function("getFitSettings", &getFitSettings);
 
@@ -5000,6 +5303,8 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getCurrentFit", &getCurrentFit);
   emscripten::function("getFim", &getFim);
   emscripten::function("getCorrelationMatrix", &getCorrelationMatrix);
+  emscripten::function("setOptItems", &setOptItems);
+  emscripten::function("setOptConstraints", &setOptConstraints);
 
   // auto update model
   emscripten::function("getAutoUpdateModel", &getAutoUpdateModel);

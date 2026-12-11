@@ -343,6 +343,97 @@ void setGroupFromJson(CCopasiParameterGroup* pGroup, ordered_json& settings)
 
 static CFitProblem* getFitProblem();
 
+// Resolves a display name (e.g. "Values[k]", "[S]_0", "(R1).k1") to the CN of
+// its value reference. Returns an empty string if nothing matches.
+static std::string displayNameToCN(const std::string& displayName)
+{
+  if (pDataModel == nullptr || displayName.empty())
+    return "";
+
+  const CDataObject* obj = pDataModel->findObjectByDisplayName(displayName);
+
+  if (obj != nullptr && obj->getObjectType() != "Reference")
+    obj = obj->getValueObject();
+
+  return obj != nullptr ? std::string(obj->getCN()) : "";
+}
+
+// Returns true if the bound is a reference to a model object rather than a
+// number, "-inf", "inf" or a percentage.
+static bool isObjectBound(const std::string& bound)
+{
+  return bound.rfind("CN=", 0) == 0;
+}
+
+// Sets the lower or upper bound of an item from settings[key]: a number, or a
+// string ("-inf", "inf", "-10%" or an object CN). When settings[key] is absent,
+// null or empty, settings[key + "_name"] (a display name) is resolved to a CN.
+// Returns false if a given bound could not be applied.
+static bool setBoundFromJson(COptItem* optItem, const ordered_json& settings, const std::string& key, bool lower)
+{
+  std::string bound;
+
+  if (settings.contains(key))
+  {
+    const auto& value = settings[key];
+    if (value.is_number())
+    {
+      // COptItem::setLowerBound(double) formats with 6 digits only; keep full precision
+      std::ostringstream str;
+      str.precision(std::numeric_limits<double>::max_digits10);
+      str << value.get<double>();
+      bound = str.str();
+    }
+    else if (value.is_string())
+      bound = value.get<std::string>();
+    else if (!value.is_null())
+      return false;
+  }
+
+  const std::string nameKey = key + "_name";
+  if (bound.empty() && settings.contains(nameKey) && settings[nameKey].is_string())
+  {
+    bound = displayNameToCN(settings[nameKey].get<std::string>());
+    if (bound.empty())
+    {
+      CCopasiMessage(CCopasiMessage::WARNING, "Could not resolve %s '%s'.",
+                     nameKey.c_str(), settings[nameKey].get<std::string>().c_str());
+      return false;
+    }
+  }
+
+  if (bound.empty())
+    return true; // nothing to change
+
+  if (lower)
+    optItem->setLowerBound(CRegisteredCommonName(bound));
+  else
+    optItem->setUpperBound(CRegisteredCommonName(bound));
+
+  return true;
+}
+
+// Adds the experiments named in settings[key] to a fit item. Names are looked
+// up in the given set and stored as keys; values that name no experiment are
+// passed through, so keys are accepted as well.
+template <typename AddFn>
+static void addExperimentsFromJson(const ordered_json& settings, const std::string& key,
+                                   const CExperimentSet* experiments, AddFn add)
+{
+  if (!settings.contains(key) || !settings[key].is_array())
+    return;
+
+  for (const auto& entry : settings[key])
+  {
+    if (!entry.is_string())
+      continue;
+
+    std::string value = entry.get<std::string>();
+    const CExperiment* experiment = experiments != nullptr ? experiments->getExperiment(value) : nullptr;
+    add(experiment != nullptr ? experiment->CCopasiParameter::getKey() : value);
+  }
+}
+
 bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& settings)
 {
   if (pGroup == nullptr)
@@ -358,53 +449,25 @@ bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& s
   if (settings.contains("start") && settings["start"].is_number())
     optItem->setStartValue(settings["start"].get<double>());
 
-  // "lower" / "upper": a number, or a string ("-inf", "inf", "-10%" or an
-  // object CN) as returned by the getters. Anything else leaves the bound unchanged.
-  auto boundToString = [](const ordered_json& bound, std::string& result) -> bool
-  {
-    if (bound.is_number())
-    {
-      // COptItem::setLowerBound(double) formats with 6 digits only; keep full precision
-      std::ostringstream str;
-      str.precision(std::numeric_limits<double>::max_digits10);
-      str << bound.get<double>();
-      result = str.str();
-      return true;
-    }
-    if (bound.is_string())
-    {
-      result = bound.get<std::string>();
-      return !result.empty();
-    }
-    return false;
-  };
+  bool ok = setBoundFromJson(optItem, settings, "lower", true);
+  ok = setBoundFromJson(optItem, settings, "upper", false) && ok;
 
-  std::string bound;
-  if (settings.contains("lower") && boundToString(settings["lower"], bound))
-    optItem->setLowerBound(CRegisteredCommonName(bound));
-
-  if (settings.contains("upper") && boundToString(settings["upper"], bound))
-    optItem->setUpperBound(CRegisteredCommonName(bound));
-
-  // "affected" holds experiment names (as returned by getFitItems), but
-  // CFitItem stores experiment keys: translate names to keys.
-  if (fitItem != nullptr && settings.contains("affected") && settings["affected"].is_array())
+  // "affected" / "affected_validation" hold experiment names (as returned by
+  // getFitItems), but CFitItem stores experiment keys.
+  if (fitItem != nullptr)
   {
     auto* problem = getFitProblem();
-    auto* experiments = problem != nullptr ? &problem->getExperimentSet() : nullptr;
 
-    for (const auto& entry : settings["affected"])
-    {
-      if (!entry.is_string())
-        continue;
+    addExperimentsFromJson(settings, "affected",
+      problem != nullptr ? &problem->getExperimentSet() : nullptr,
+      [fitItem](const std::string& key) { fitItem->addExperiment(key); });
 
-      std::string value = entry.get<std::string>();
-      const CExperiment* experiment = experiments != nullptr ? experiments->getExperiment(value) : nullptr;
-      fitItem->addExperiment(experiment != nullptr ? experiment->CCopasiParameter::getKey() : value);
-    }
+    addExperimentsFromJson(settings, "affected_validation",
+      problem != nullptr ? &problem->getCrossValidationSet() : nullptr,
+      [fitItem](const std::string& key) { fitItem->addCrossValidation(key); });
   }
 
-  return true;
+  return ok;
 }
 
 int initCps()
@@ -3589,7 +3652,24 @@ static ordered_json optBoundToJson(const CRegisteredCommonName& bound)
   return text;
 }
 
+// Writes entry[key] (see optBoundToJson) and, when the bound references a
+// model object, entry[key + "_name"] with that object's display name
+// (e.g. "Values[k].InitialValue" or "[S]_0"), which displayNameToCN resolves
+// back to the same CN.
+static void addBoundToJson(ordered_json& entry, const std::string& key, const CRegisteredCommonName& bound)
+{
+  entry[key] = optBoundToJson(bound);
+
+  if (pDataModel == nullptr || !isObjectBound(bound))
+    return;
+
+  const CDataObject* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(bound)));
+  if (obj != nullptr)
+    entry[key + "_name"] = obj->getObjectDisplayName();
+}
+
 static ordered_json getAffectedExperimentNames(const CFitItem* fitItem);
+static ordered_json getAffectedValidationExperimentNames(const CFitItem* fitItem);
 
 bool runOptimization(bool useInitialValues)
 {
@@ -3631,8 +3711,8 @@ void addItemsToArray(ordered_json& result, const std::vector<COptItem*>& items, 
     std::string name = parent != NULL ? parent->getObjectDisplayName() : obj->getObjectDisplayName();
 
     ordered_json entry;
-    entry["lower"] = optBoundToJson(item->getLowerBound());
-    entry["upper"] = optBoundToJson(item->getUpperBound());
+    addBoundToJson(entry, "lower", item->getLowerBound());
+    addBoundToJson(entry, "upper", item->getUpperBound());
     if (includeStart)
       entry["start"] = item->getStartValue();
     entry["name"] = name;
@@ -3640,7 +3720,10 @@ void addItemsToArray(ordered_json& result, const std::vector<COptItem*>& items, 
 
     auto* fitItem = dynamic_cast<const CFitItem*>(item);
     if (fitItem != NULL)
+    {
       entry["affected"] = getAffectedExperimentNames(fitItem);
+      entry["affected_validation"] = getAffectedValidationExperimentNames(fitItem);
+    }
 
     result.push_back(entry);
   }
@@ -3682,35 +3765,25 @@ bool setOptItems(const std::string& jsonString)
   while (problem->getOptItemSize() > 0)
     problem->removeOptItem(0);
 
+  bool ok = true;
   for (auto& jsonItem : jsonItems)
   {
     // if object_cn is not present, resolve the display name to a common name
     auto cn = jsonItem.value("object_cn", "");
-    if (cn.empty() && jsonItem.contains("name") && pDataModel)
-    {
-      auto name = jsonItem["name"].get<std::string>();
-      // use findObjectByDisplayName to resolve the name to a common name
-      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
-
-      if (obj && obj->getObjectType() != "Reference")
-      {
-        obj = obj->getValueObject();
-      }
-
-      if (obj)
-        cn = obj->getCN();
-
-    }
+    if (cn.empty() && jsonItem.contains("name") && jsonItem["name"].is_string())
+      cn = displayNameToCN(jsonItem["name"].get<std::string>());
 
     if (cn.empty())
+    {
+      ok = false;
       continue;
+    }
 
     auto& item = problem->addOptItem(CRegisteredCommonName(cn));
-    setOptItemFromJson(&item, jsonItem);
+    ok = setOptItemFromJson(&item, jsonItem) && ok;
   }
 
-
-  return true;
+  return ok;
 }
 
 std::string getOptConstraints()
@@ -3749,35 +3822,25 @@ bool setOptConstraints(const std::string& jsonString)
   while (problem->getConstraintList().size() > 0)
     problem->removeOptConstraint(0);
 
+  bool ok = true;
   for (auto& jsonItem : jsonItems)
   {
     // if object_cn is not present, resolve the display name to a common name
     auto cn = jsonItem.value("object_cn", "");
-    if (cn.empty() && jsonItem.contains("name") && pDataModel)
-    {
-      auto name = jsonItem["name"].get<std::string>();
-      // use findObjectByDisplayName to resolve the name to a common name
-      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
-
-      if (obj && obj->getObjectType() != "Reference")
-      {
-        obj = obj->getValueObject();
-      }
-
-      if (obj)
-        cn = obj->getCN();
-
-    }
+    if (cn.empty() && jsonItem.contains("name") && jsonItem["name"].is_string())
+      cn = displayNameToCN(jsonItem["name"].get<std::string>());
 
     if (cn.empty())
+    {
+      ok = false;
       continue;
+    }
 
     auto& item = problem->addOptConstraint(CRegisteredCommonName(cn));
-    setOptItemFromJson(&item, jsonItem);
+    ok = setOptItemFromJson(&item, jsonItem) && ok;
   }
 
-
-  return true;
+  return ok;
 }
 
 
@@ -3814,8 +3877,8 @@ std::string getOptSolution()
 
     ordered_json entry;
     entry["name"] = name;
-    entry["lower"] = optBoundToJson(item->getLowerBound());
-    entry["upper"] = optBoundToJson(item->getUpperBound());
+    addBoundToJson(entry, "lower", item->getLowerBound());
+    addBoundToJson(entry, "upper", item->getUpperBound());
     entry["start"] = item->getLastStartValue();
     entry["sol"] = solution[i];
     entry["gradient"] = grad.size() > i ? grad[i] : std::numeric_limits<double>::quiet_NaN();
@@ -3852,20 +3915,41 @@ std::string getOptStatistic()
   return result.dump(mIndent);
 }
 
-static ordered_json getAffectedExperimentNames(const CFitItem* fitItem)
+// Translates count experiment keys, returned by keyAt(index), into experiment names.
+template <typename KeyAt>
+static ordered_json experimentKeysToNames(size_t count, KeyAt keyAt)
 {
-  ordered_json affected = ordered_json::array();
-  if (fitItem == NULL)
-    return affected;
+  ordered_json names = ordered_json::array();
 
   auto* keyFactory = CRootContainer::getKeyFactory();
-  for (size_t j = 0; j < fitItem->getExperimentCount(); ++j)
+  if (keyFactory == NULL)
+    return names;
+
+  for (size_t j = 0; j < count; ++j)
   {
-    auto* obj = keyFactory != NULL ? keyFactory->get(fitItem->getExperiment(j)) : NULL;
+    auto* obj = keyFactory->get(keyAt(j));
     if (obj != NULL)
-      affected.push_back(obj->getObjectName());
+      names.push_back(obj->getObjectName());
   }
-  return affected;
+  return names;
+}
+
+static ordered_json getAffectedExperimentNames(const CFitItem* fitItem)
+{
+  if (fitItem == NULL)
+    return ordered_json::array();
+
+  return experimentKeysToNames(fitItem->getExperimentCount(),
+    [fitItem](size_t j) { return fitItem->getExperiment(j); });
+}
+
+static ordered_json getAffectedValidationExperimentNames(const CFitItem* fitItem)
+{
+  if (fitItem == NULL)
+    return ordered_json::array();
+
+  return experimentKeysToNames(fitItem->getCrossValidationCount(),
+    [fitItem](size_t j) { return fitItem->getCrossValidation(j); });
 }
 
 bool runParameterEstimation(bool useInitialValues)
@@ -3924,11 +4008,12 @@ std::string getFitSolution()
 
     ordered_json entry;
     entry["name"] = name;
-    entry["lower"] = optBoundToJson(item->getLowerBound());
-    entry["upper"] = optBoundToJson(item->getUpperBound());
+    addBoundToJson(entry, "lower", item->getLowerBound());
+    addBoundToJson(entry, "upper", item->getUpperBound());
     entry["sol"] = solution[i];
     entry["start"] = item->getLastStartValue();
     entry["affected"] = getAffectedExperimentNames(dynamic_cast<CFitItem*>(item));
+    entry["affected_validation"] = getAffectedValidationExperimentNames(dynamic_cast<CFitItem*>(item));
     entry["gradient"] = gradients.size() > i ? gradients[i] : std::numeric_limits < double>::quiet_NaN();
     entry["stddev"] = stddev.size() > i ? stddev[i] : std::numeric_limits < double>::quiet_NaN();
     result.push_back(entry);
@@ -3993,35 +4078,25 @@ bool setFitItems(const std::string& jsonString)
   while (problem->getOptItemSize() > 0)
     problem->removeOptItem(0);
 
+  bool ok = true;
   for (auto& jsonItem : jsonItems)
   {
     // if object_cn is not present, resolve the display name to a common name
     auto cn = jsonItem.value("object_cn", "");
-    if (cn.empty() && jsonItem.contains("name") && pDataModel)
-    {
-      auto name = jsonItem["name"].get<std::string>();
-      // use findObjectByDisplayName to resolve the name to a common name
-      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
-
-      if (obj && obj->getObjectType() != "Reference")
-      {
-        obj = obj->getValueObject();
-      }
-
-      if (obj)
-        cn = obj->getCN();
-
-    }
+    if (cn.empty() && jsonItem.contains("name") && jsonItem["name"].is_string())
+      cn = displayNameToCN(jsonItem["name"].get<std::string>());
 
     if (cn.empty())
+    {
+      ok = false;
       continue;
+    }
 
     auto& item = problem->addFitItem(CRegisteredCommonName(cn));
-    setOptItemFromJson(&item, jsonItem);
+    ok = setOptItemFromJson(&item, jsonItem) && ok;
   }
 
-
-  return true;
+  return ok;
 }
 
 std::string getFitConstraints()
@@ -4060,35 +4135,25 @@ bool setFitConstraints(const std::string& jsonString)
   while (problem->getConstraintList().size() > 0)
     problem->removeOptConstraint(0);
 
+  bool ok = true;
   for (auto& jsonItem : jsonItems)
   {
     // if object_cn is not present, resolve the display name to a common name
     auto cn = jsonItem.value("object_cn", "");
-    if (cn.empty() && jsonItem.contains("name") && pDataModel)
-    {
-      auto name = jsonItem["name"].get<std::string>();
-      // use findObjectByDisplayName to resolve the name to a common name
-      const auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
-
-      if (obj && obj->getObjectType() != "Reference")
-      {
-        obj = obj->getValueObject();
-      }
-
-      if (obj)
-        cn = obj->getCN();
-
-    }
+    if (cn.empty() && jsonItem.contains("name") && jsonItem["name"].is_string())
+      cn = displayNameToCN(jsonItem["name"].get<std::string>());
 
     if (cn.empty())
+    {
+      ok = false;
       continue;
+    }
 
     auto& item = problem->addFitConstraint(CRegisteredCommonName(cn));
-    setOptItemFromJson(&item, jsonItem);
+    ok = setOptItemFromJson(&item, jsonItem) && ok;
   }
 
-
-  return true;
+  return ok;
 }
 
 std::string getFitStatistic()
@@ -5266,6 +5331,9 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("setLNASettings", &setLNASettings);
   emscripten::function("runOptimization", &runOptimization);
   emscripten::function("getOptItems", &getOptItems);
+  emscripten::function("getOptConstraints", &getOptConstraints);
+  emscripten::function("setOptItems", &setOptItems);
+  emscripten::function("setOptConstraints", &setOptConstraints);
   emscripten::function("getOptSolution", &getOptSolution);
   emscripten::function("getOptStatistic", &getOptStatistic);
   emscripten::function("getOptSettings", &getOptSettings);
@@ -5318,8 +5386,6 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getCurrentFit", &getCurrentFit);
   emscripten::function("getFim", &getFim);
   emscripten::function("getCorrelationMatrix", &getCorrelationMatrix);
-  emscripten::function("setOptItems", &setOptItems);
-  emscripten::function("setOptConstraints", &setOptConstraints);
 
   // auto update model
   emscripten::function("getAutoUpdateModel", &getAutoUpdateModel);

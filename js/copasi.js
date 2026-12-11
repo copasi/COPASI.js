@@ -952,15 +952,22 @@ class COPASI {
      *
      * Each entry has `name`, `object_cn`, `lower`, `upper` and `start`.
      * Bounds are numbers when finite, otherwise strings: `"-inf"`, `"inf"`,
-     * a percentage such as `"-10%"`, or the CN of a model object. The value
-     * returned by the getter can be assigned back unchanged. The same format
-     * applies to {@link COPASI#optConstraints}, {@link COPASI#fitItems}
-     * (which add `affected`: the names of the experiments the item applies to)
-     * and {@link COPASI#fitConstraints}. Constraints have no `start`.
+     * a percentage such as `"-10%"`, or the CN of a model object. When a bound
+     * references a model object, `lower_name` / `upper_name` give its display
+     * name. On assignment, `lower_name` / `upper_name` are resolved to a CN
+     * when `lower` / `upper` are missing, null or empty, so a bound can be set
+     * by display name alone. The value returned by the getter can be assigned
+     * back unchanged. The same format applies to {@link COPASI#optConstraints},
+     * {@link COPASI#fitItems} and {@link COPASI#fitConstraints}. Fit items and
+     * fit constraints also have `affected` and `affected_validation`: the names
+     * of the experiments and validation experiments the entry applies to.
+     * Constraints have no `start`. Assigning returns false if an entry could
+     * not be resolved.
      *
      * ```json
      * [
-     *   { "lower": "-inf", "upper": 6.0, "start": 1.0,
+     *   { "lower": "CN=Root,Model=...,Reference=InitialValue", "lower_name": "Values[xmin].InitialValue",
+     *     "upper": 6.0, "start": 1.0,
      *     "name": "Values[x1]", "object_cn": "CN=Root,Model=...,Reference=InitialValue" }
      * ]
      * ```

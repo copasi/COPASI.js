@@ -675,6 +675,74 @@ TEST_CASE("Fit items round trip affected experiments and bounds", "[copasijs][pa
   REQUIRE(getFitItems() == changedText);
 }
 
+TEST_CASE("Fit items resolve bound names and round trip validation experiments", "[copasijs][parameter_estimation][items]")
+{
+  using nlohmann::ordered_json;
+
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/LM-test1.cps"));
+  REQUIRE(!model.empty());
+
+  // the example files have no validation experiments: add one through the COPASI API
+  auto* dataModels = CRootContainer::getDatamodelList();
+  REQUIRE(dataModels->size() > 0);
+  auto& dataModel = (*dataModels)[dataModels->size() - 1];
+  auto* task = dynamic_cast<CFitTask*>(&(*dataModel.getTaskList())["Parameter Estimation"]);
+  REQUIRE(task != nullptr);
+  auto* problem = dynamic_cast<CFitProblem*>(task->getProblem());
+  REQUIRE(problem != nullptr);
+  REQUIRE(problem->getExperimentSet().getExperimentCount() > 0);
+  auto* validation = problem->getCrossValidationSet().addExperiment(*problem->getExperimentSet().getExperiment(0));
+  REQUIRE(validation != nullptr);
+  validation->setObjectName("Validation A");
+
+  auto items = ordered_json::parse(getFitItems());
+  REQUIRE(items.size() >= 2);
+  REQUIRE(items[0]["affected_validation"].empty());
+
+  // bounds given only by display name are resolved to CNs
+  const std::string boundName = items[1]["name"].get<std::string>();
+  const std::string boundCN = items[1]["object_cn"].get<std::string>();
+  items[0].erase("lower");
+  items[0]["lower_name"] = boundName;
+  items[0]["upper"] = nullptr;
+  items[0]["upper_name"] = boundName;
+  items[0]["affected_validation"] = ordered_json::array({ "Validation A" });
+  REQUIRE(setFitItems(items.dump()));
+
+  auto changedText = getFitItems();
+  auto changed = ordered_json::parse(changedText);
+  CAPTURE(changedText);
+  REQUIRE(changed[0]["lower"] == boundCN);
+  REQUIRE(changed[0]["upper"] == boundCN);
+  REQUIRE(changed[0]["lower_name"].is_string());
+  REQUIRE(changed[0]["upper_name"] == changed[0]["lower_name"]);
+  REQUIRE(changed[0]["affected_validation"] == ordered_json::array({ "Validation A" }));
+  REQUIRE(changed[0]["affected"] == items[0]["affected"]);
+  REQUIRE(!changed[1].contains("lower_name"));
+
+  // the complete output round trips
+  REQUIRE(setFitItems(changedText));
+  REQUIRE(getFitItems() == changedText);
+
+  // the reported name alone resolves to the same CN
+  auto byName = changed;
+  byName[0].erase("lower");
+  byName[0].erase("upper");
+  REQUIRE(setFitItems(byName.dump()));
+  REQUIRE(getFitItems() == changedText);
+
+  // an explicit CN takes precedence over a name
+  byName = changed;
+  byName[0]["lower_name"] = "does not exist";
+  REQUIRE(setFitItems(byName.dump()));
+  REQUIRE(getFitItems() == changedText);
+
+  // a name that cannot be resolved is reported
+  byName[0].erase("lower");
+  REQUIRE_FALSE(setFitItems(byName.dump()));
+}
+
 TEST_CASE("Opt items and constraints round trip bounds", "[copasijs][optimization][items]")
 {
   using nlohmann::ordered_json;

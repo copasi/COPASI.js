@@ -59,9 +59,34 @@ add_executable(copasijs src/copasijs.cpp src/copasijs.h src/)
 target_link_libraries(copasijs PUBLIC embind)
 set(CMAKE_EXECUTABLE_SUFFIX ".js")
 
-set(COPASIJS_OPT_FLAGS "-O3 -g -fexceptions")
+# Optimization and debug info come from CMAKE_BUILD_TYPE (CMake's per-config
+# flags also reach the link): Release -O3, MinSizeRel -Os, RelWithDebInfo
+# -O2 -g, Debug -g (no optimization). Without a build type nothing would be
+# optimized, so default to Release.
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+set(COPASIJS_OPT_FLAGS "-fexceptions")
 set(COPASIJS_COMPILE_FLAGS)
 set(COPASIJS_LINK_FLAGS)
+
+# Emscripten runtime assertions cost ~30% of run time, so they are off in
+# Release and MinSizeRel. AUTO turns them on for Debug and RelWithDebInfo.
+set(COPASIJS_ASSERTIONS "AUTO" CACHE STRING "Emscripten runtime assertions (-sASSERTIONS): AUTO, ON or OFF")
+set_property(CACHE COPASIJS_ASSERTIONS PROPERTY STRINGS AUTO ON OFF)
+if (COPASIJS_ASSERTIONS STREQUAL "AUTO")
+  if (CMAKE_BUILD_TYPE MATCHES "^(Debug|RelWithDebInfo)$")
+    set(_copasijs_assertions ON)
+  else()
+    set(_copasijs_assertions OFF)
+  endif()
+else()
+  set(_copasijs_assertions ${COPASIJS_ASSERTIONS})
+endif()
+if (_copasijs_assertions)
+  string(APPEND COPASIJS_LINK_FLAGS " -sASSERTIONS")
+endif()
 
 set (WASM_FILE)
 if (COPASIJS_SINGLE_FILE)
@@ -73,8 +98,8 @@ endif()
 
 option(COPASJS_EXCEPTION_DEBUG "print stack trace on exception throw" OFF)
 if (COPASJS_EXCEPTION_DEBUG)
-set(COPASIJS_COMPILE_FLAGS ${COPASIJS_COMPILE_FLAGS} -DCOPASIJS_EXCEPTION_DEBUG )
-set(COPASIJS_LINK_FLAGS ${COPASIJS_LINK_FLAGS} -Wl,--wrap=__cxa_throw )
+string(APPEND COPASIJS_COMPILE_FLAGS " -DCOPASIJS_EXCEPTION_DEBUG")
+string(APPEND COPASIJS_LINK_FLAGS " -Wl,--wrap=__cxa_throw")
 endif()
 
 set(EXPORT_ES6_FLAG "")
@@ -83,7 +108,7 @@ if (COPASIJS_EXPORT_ES6)
 endif()
 
 set_target_properties(copasijs PROPERTIES COMPILE_FLAGS "${COPASIJS_OPT_FLAGS} ${COPASIJS_COMPILE_FLAGS}")
-set_target_properties(copasijs PROPERTIES LINK_FLAGS    "${COPASIJS_OPT_FLAGS} ${COPASIJS_LINK_FLAGS} -s ALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=65536000 -sASSERTIONS -m32 -s WASM_MEM_MAX=0 -s WASM_BIGINT=0 -sENVIRONMENT=${COPASIJS_ENVIRONMENT} ${SINGLE_FILE} -s WASM=1 -sMODULARIZE=1 -s 'EXPORT_NAME=createCpsModule' ${EXPORT_ES6_FLAG} --no-entry ${PRELOAD_FILE} -sEXPORTED_RUNTIME_METHODS=${EXPORTED_RUNTIME_METHODS}")
+set_target_properties(copasijs PROPERTIES LINK_FLAGS    "${COPASIJS_OPT_FLAGS} ${COPASIJS_LINK_FLAGS} -s ALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=65536000 -sMAXIMUM_MEMORY=2GB -m32 -s WASM_BIGINT=0 -sENVIRONMENT=${COPASIJS_ENVIRONMENT} ${SINGLE_FILE} -s WASM=1 -sMODULARIZE=1 -s 'EXPORT_NAME=createCpsModule' ${EXPORT_ES6_FLAG} --no-entry ${PRELOAD_FILE} -sEXPORTED_RUNTIME_METHODS=${EXPORTED_RUNTIME_METHODS}")
 
 install(
   FILES 

@@ -323,31 +323,46 @@ class COPASI {
     }
 
     /**
-     * Converts a WASM vector to a JavaScript array.
+     * Converts a WASM vector to a JavaScript array and frees the vector.
+     *
+     * Vectors returned by the module are copies on the WASM heap; they are
+     * not garbage collected and must be deleted once converted.
      * @private
-     * @param {object} v WASM vector
+     * @param {object} v WASM vector (deleted by this call)
      * @returns {Array} the converted array
      */
     _vectorToArray(v) {
-        var result = [];
-        for (var i = 0; i < v.size(); i++) {
-            result.push(v.get(i));
+        try {
+            var n = v.size();
+            var result = new Array(n);
+            for (var i = 0; i < n; i++) {
+                result[i] = v.get(i);
+            }
+            return result;
+        } finally {
+            v.delete();
         }
-        return result;
     }
 
     /**
-     * Converts a WASM 2D vector to a JavaScript 2D array.
+     * Converts a WASM 2D vector to a JavaScript 2D array and frees the vector.
+     *
+     * Each row returned by `get(i)` is a separate copy and is freed as well.
      * @private
-     * @param {object} v WASM 2D vector
+     * @param {object} v WASM 2D vector (deleted by this call)
      * @returns {Array[]} the converted 2D array
      */
     _vector2dToArray(v) {
-        var result = [];
-        for (var i = 0; i < v.size(); i++) {
-            result.push(this._vectorToArray(v.get(i)));
+        try {
+            var n = v.size();
+            var result = new Array(n);
+            for (var i = 0; i < n; i++) {
+                result[i] = this._vectorToArray(v.get(i));
+            }
+            return result;
+        } finally {
+            v.delete();
         }
-        return result;
     }
 
     /**
@@ -596,8 +611,12 @@ class COPASI {
     set selectionList(arg) 
     {
         var vector = new this.Module.StringVector();
-        arg.forEach((item) => vector.push_back(item));
-        return this.Module.setSelectionList(vector);
+        try {
+            arg.forEach((item) => vector.push_back(item));
+            this.Module.setSelectionList(vector);
+        } finally {
+            vector.delete();
+        }
     }
 
     /**

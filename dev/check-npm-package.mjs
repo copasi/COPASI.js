@@ -22,7 +22,8 @@ const glue = read("copasijs.js");
 if (!/export default createCpsModule\s*;/.test(glue)) {
     fail("copasijs.js does not default-export createCpsModule");
 }
-if (!glue.includes("new URL('copasijs.wasm', import.meta.url)") && !glue.includes('new URL("copasijs.wasm", import.meta.url)')) {
+// -O2 and above minify the glue: new URL("copasijs.wasm",import.meta.url)
+if (!/new URL\(\s*(['"`])copasijs\.wasm\1\s*,\s*import\.meta\.url\s*\)/.test(glue)) {
     fail("copasijs.js does not locate copasijs.wasm with import.meta.url");
 }
 

@@ -198,5 +198,24 @@ jobs:
           echo "Release tag ${RELEASE_TAG} does not match VERSION.txt (${version})" >&2
           exit 1
         fi
-        npm publish --access public
+        # Sigstore's transparency log (used for provenance) sometimes returns 5xx.
+        # npm writes the log entry before uploading, so a failed attempt publishes
+        # nothing and retrying is safe. Any other error fails immediately.
+        retry=false
+        for delay in 30 60 120 0; do
+          if npm publish --access public 2>&1 | tee publish.log; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+            exit 0
+          fi
+          # a conflict on a retry means an earlier attempt did get through
+          if $retry && grep -q "E409\|cannot publish over the previously published" publish.log; then
+            echo "Version ${version} is already on npm; treating as published."
+            exit 0
+          fi
+          if ! grep -q "TLOG_CREATE_ENTRY_ERROR" publish.log || [ "$delay" -eq 0 ]; then
+            exit 1
+          fi
+          echo "Transparency log error; retrying in ${delay}s" >&2
+          sleep "$delay"
+          retry=true
+        done
   

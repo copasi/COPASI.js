@@ -630,6 +630,100 @@ TEST_CASE("Test editing of optItems", "[copasijs][parameter_estimation][items]")
 
 }
 
+TEST_CASE("Fit items round trip affected experiments and bounds", "[copasijs][parameter_estimation][items]")
+{
+  using nlohmann::ordered_json;
+
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/LM-test1.cps"));
+  REQUIRE(!model.empty());
+
+  auto original = getFitItems();
+  auto items = ordered_json::parse(original);
+  REQUIRE(items.size() >= 2);
+
+  // affected experiments are reported by name and must survive set/get
+  bool hasAffected = false;
+  for (auto& item : items)
+    hasAffected |= !item["affected"].empty();
+  REQUIRE(hasAffected);
+
+  REQUIRE(setFitItems(original));
+  CAPTURE(original, getFitItems());
+  REQUIRE(getFitItems() == original);
+
+  // infinite, CN and full-precision numeric bounds
+  const std::string cnBound = items[1]["object_cn"].get<std::string>();
+  items[0]["lower"] = "-inf";
+  items[0]["upper"] = "inf";
+  items[1]["lower"] = cnBound;
+  items[1]["upper"] = 1.2345678912345678;
+  REQUIRE(setFitItems(items.dump()));
+
+  auto changed = ordered_json::parse(getFitItems());
+  CAPTURE(changed.dump());
+  REQUIRE(changed[0]["lower"] == "-inf");
+  REQUIRE(changed[0]["upper"] == "inf");
+  REQUIRE(changed[1]["lower"] == cnBound);
+  REQUIRE(changed[1]["upper"].is_number());
+  REQUIRE(changed[1]["upper"].get<double>() == 1.2345678912345678);
+  REQUIRE(changed[0]["affected"] == items[0]["affected"]);
+
+  // and feeding the result back in is a no-op
+  auto changedText = changed.dump(getIndent());
+  REQUIRE(setFitItems(changedText));
+  REQUIRE(getFitItems() == changedText);
+}
+
+TEST_CASE("Opt items and constraints round trip bounds", "[copasijs][optimization][items]")
+{
+  using nlohmann::ordered_json;
+
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/HimmelblauFunction.cps"));
+  REQUIRE(!model.empty());
+
+  auto items = ordered_json::parse(getOptItems());
+  REQUIRE(!items.empty());
+  REQUIRE(!items[0].contains("affected"));
+
+  items[0]["lower"] = "-inf";
+  items[0]["upper"] = "inf";
+  REQUIRE(setOptItems(items.dump()));
+
+  auto changed = ordered_json::parse(getOptItems());
+  CAPTURE(changed.dump());
+  REQUIRE(changed[0]["lower"] == "-inf");
+  REQUIRE(changed[0]["upper"] == "inf");
+
+  auto changedText = getOptItems();
+  REQUIRE(setOptItems(changedText));
+  REQUIRE(getOptItems() == changedText);
+
+  // constraints share the same code path
+  ordered_json constraints = ordered_json::array();
+  constraints.push_back({
+    {"object_cn", items[0]["object_cn"]},
+    {"lower", "-inf"},
+    {"upper", 5.5}
+  });
+  REQUIRE(setOptConstraints(constraints.dump()));
+
+  auto constraintText = getOptConstraints();
+  auto readBack = ordered_json::parse(constraintText);
+  CAPTURE(constraintText);
+  REQUIRE(readBack.size() == 1);
+  REQUIRE(readBack[0]["lower"] == "-inf");
+  REQUIRE(readBack[0]["upper"].get<double>() == 5.5);
+  REQUIRE(!readBack[0].contains("start"));
+
+  REQUIRE(setOptConstraints(constraintText));
+  REQUIRE(getOptConstraints() == constraintText);
+
+  REQUIRE(setOptConstraints("[]"));
+  REQUIRE(getOptConstraints() == "[]");
+}
+
 TEST_CASE("Test PE omex", "[copasijs][parameter_estimation][omex]")
 {
     Instance instance;

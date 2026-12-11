@@ -69,6 +69,8 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <regex>
 #include <cstring>
 #include <limits>
+#include <cmath>
+#include <sstream>
 #include <algorithm>
 #include <cctype>
 #include <type_traits>
@@ -352,28 +354,37 @@ bool setOptItemFromJson(CCopasiParameterGroup* pGroup, nlohmann::ordered_json& s
   if (optItem == nullptr)
     return false;
 
-  // set "lower" / "upper": a number, or a string (e.g. "-inf", "inf" or a CN).
-  // null (what a non-finite bound serializes to) leaves the bound unchanged.
-  if (settings.contains("lower"))
-  {
-    const auto& lower = settings["lower"];
-    if (lower.is_number())
-      optItem->setLowerBound(lower.get<double>());
-    else if (lower.is_string())
-      optItem->setLowerBound(CRegisteredCommonName(lower.get<std::string>()));
-  }
-
-  if (settings.contains("upper"))
-  {
-    const auto& upper = settings["upper"];
-    if (upper.is_number())
-      optItem->setUpperBound(upper.get<double>());
-    else if (upper.is_string())
-      optItem->setUpperBound(CRegisteredCommonName(upper.get<std::string>()));
-  }
-
+  // start first: percentage bounds ("-10%", "+10%") are relative to it
   if (settings.contains("start") && settings["start"].is_number())
     optItem->setStartValue(settings["start"].get<double>());
+
+  // "lower" / "upper": a number, or a string ("-inf", "inf", "-10%" or an
+  // object CN) as returned by the getters. Anything else leaves the bound unchanged.
+  auto boundToString = [](const ordered_json& bound, std::string& result) -> bool
+  {
+    if (bound.is_number())
+    {
+      // COptItem::setLowerBound(double) formats with 6 digits only; keep full precision
+      std::ostringstream str;
+      str.precision(std::numeric_limits<double>::max_digits10);
+      str << bound.get<double>();
+      result = str.str();
+      return true;
+    }
+    if (bound.is_string())
+    {
+      result = bound.get<std::string>();
+      return !result.empty();
+    }
+    return false;
+  };
+
+  std::string bound;
+  if (settings.contains("lower") && boundToString(settings["lower"], bound))
+    optItem->setLowerBound(CRegisteredCommonName(bound));
+
+  if (settings.contains("upper") && boundToString(settings["upper"], bound))
+    optItem->setUpperBound(CRegisteredCommonName(bound));
 
   // "affected" holds experiment names (as returned by getFitItems), but
   // CFitItem stores experiment keys: translate names to keys.
@@ -3559,16 +3570,23 @@ std::string getLNAResults(bool scaled)
   return result.dump(mIndent);
 }
 
-static double optBoundToDouble(const CRegisteredCommonName& bound)
+// Converts an optimization bound to JSON: a number when the bound is a finite
+// numeric literal, otherwise the original string ("-inf", "inf" or an object CN),
+// so that the value can be passed back to setOptItemFromJson unchanged.
+static ordered_json optBoundToJson(const CRegisteredCommonName& bound)
 {
+  const std::string text = bound;
   try
   {
-    return std::stod(std::string(bound));
+    size_t consumed = 0;
+    double value = std::stod(text, &consumed);
+    if (consumed == text.size() && std::isfinite(value))
+      return value;
   }
   catch (...)
   {
-    return std::numeric_limits<double>::quiet_NaN();
   }
+  return text;
 }
 
 static ordered_json getAffectedExperimentNames(const CFitItem* fitItem);
@@ -3613,8 +3631,8 @@ void addItemsToArray(ordered_json& result, const std::vector<COptItem*>& items, 
     std::string name = parent != NULL ? parent->getObjectDisplayName() : obj->getObjectDisplayName();
 
     ordered_json entry;
-    entry["lower"] = optBoundToDouble(item->getLowerBound());
-    entry["upper"] = optBoundToDouble(item->getUpperBound());
+    entry["lower"] = optBoundToJson(item->getLowerBound());
+    entry["upper"] = optBoundToJson(item->getUpperBound());
     if (includeStart)
       entry["start"] = item->getStartValue();
     entry["name"] = name;
@@ -3796,8 +3814,8 @@ std::string getOptSolution()
 
     ordered_json entry;
     entry["name"] = name;
-    entry["lower"] = optBoundToDouble(item->getLowerBound());
-    entry["upper"] = optBoundToDouble(item->getUpperBound());
+    entry["lower"] = optBoundToJson(item->getLowerBound());
+    entry["upper"] = optBoundToJson(item->getUpperBound());
     entry["start"] = item->getLastStartValue();
     entry["sol"] = solution[i];
     entry["gradient"] = grad.size() > i ? grad[i] : std::numeric_limits<double>::quiet_NaN();
@@ -3906,8 +3924,8 @@ std::string getFitSolution()
 
     ordered_json entry;
     entry["name"] = name;
-    entry["lower"] = optBoundToDouble(item->getLowerBound());
-    entry["upper"] = optBoundToDouble(item->getUpperBound());
+    entry["lower"] = optBoundToJson(item->getLowerBound());
+    entry["upper"] = optBoundToJson(item->getUpperBound());
     entry["sol"] = solution[i];
     entry["start"] = item->getLastStartValue();
     entry["affected"] = getAffectedExperimentNames(dynamic_cast<CFitItem*>(item));

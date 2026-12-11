@@ -948,7 +948,22 @@ class COPASI {
 
 
     /**
-     * Returns the optimization items as object.
+     * The optimization items.
+     *
+     * Each entry has `name`, `object_cn`, `lower`, `upper` and `start`.
+     * Bounds are numbers when finite, otherwise strings: `"-inf"`, `"inf"`,
+     * a percentage such as `"-10%"`, or the CN of a model object. The value
+     * returned by the getter can be assigned back unchanged. The same format
+     * applies to {@link COPASI#optConstraints}, {@link COPASI#fitItems}
+     * (which add `affected`: the names of the experiments the item applies to)
+     * and {@link COPASI#fitConstraints}. Constraints have no `start`.
+     *
+     * ```json
+     * [
+     *   { "lower": "-inf", "upper": 6.0, "start": 1.0,
+     *     "name": "Values[x1]", "object_cn": "CN=Root,Model=...,Reference=InitialValue" }
+     * ]
+     * ```
      * @type {object}
      */
     get optItems() {

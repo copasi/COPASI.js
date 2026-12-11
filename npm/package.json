@@ -25,6 +25,9 @@
   "sideEffects": [
     "./copasijs.js"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "license": "BSD-2-Clause",
   "repository": {
     "type": "git",

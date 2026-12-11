@@ -53,7 +53,7 @@ jobs:
     - uses: seanmiddleditch/gha-setup-ninja@master
 
     - uses: mymindstorm/setup-emsdk@v13
-    
+
     - name: Compile Dependencies
       # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
       # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
@@ -62,6 +62,11 @@ jobs:
 
         
         git clone https://github.com/copasi/copasi-dependencies
+        # All WASM code must use the same exception model (native WASM
+        # exceptions). copasi-dependencies does not forward CMAKE_C(XX)_FLAGS
+        # to its sub-builds, but each sub-build picks up CFLAGS/CXXFLAGS from
+        # the environment when it is configured during the build.
+        export CFLAGS=-fwasm-exceptions CXXFLAGS=-fwasm-exceptions
         emcmake cmake -G Ninja -B em-build-dependencies -S copasi-dependencies \
           -DCMAKE_INSTALL_PREFIX=em-dependencies \
           -DCMAKE_BUILD_TYPE=Release \
@@ -74,7 +79,8 @@ jobs:
           -DBUILD_crossguid=OFF \
           -DCMAKE_PREFIX_PATH=em-dependencies
         cmake --build em-build-dependencies --config=Release
-        
+        unset CFLAGS CXXFLAGS
+
         git clone https://github.com/copasi/COPASI
         cd COPASI && git checkout release/Version-4.49 && cd ..
         cd COPASI && gitTools/UpdateCopasiVersion --force && cd ..
@@ -94,8 +100,9 @@ jobs:
           -DDISABLE_STACK_PROTECTOR=ON \
           -DCOPASI_USE_CROSSGUID=OFF \
           -DF2C_INTEGER=int \
-          -DF2C_LOGICAL=int
-        
+          -DF2C_LOGICAL=int \
+          -DCOPASI_EMSCRIPTEN_WASM_EXCEPTIONS=ON
+
         cmake --build em-build-copasi --config=Release
         cmake --install em-build-copasi --config=Release
 

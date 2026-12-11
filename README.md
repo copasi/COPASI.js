@@ -68,6 +68,10 @@ You could just take one of the release archives directly from the [releases page
 
 Alternatively, you can build using the instructions below. 
 
+### Requirements
+
+The WebAssembly module uses native WebAssembly exception handling. It loads in Chrome and Edge 95+, Firefox 100+, Safari 15.2+, and Node 18+. Older runtimes cannot instantiate it.
+
 ## Emscripten build
 To build from a clone we use the following (ensuring that you first have initialized the [Emscripten sdk](https://emscripten.org/docs/getting_started/downloads.html)): 
 
@@ -84,6 +88,8 @@ cd ..
 rm em-dependencies/lib/libuuid.la*
 
 git clone https://github.com/copasi/copasi-dependencies
+# everything linked into COPASI.js must use native WASM exceptions
+export CFLAGS=-fwasm-exceptions CXXFLAGS=-fwasm-exceptions
 emcmake cmake -G Ninja -B em-build-dependencies -S copasi-dependencies \
   -DCMAKE_INSTALL_PREFIX=em-dependencies \
   -DCMAKE_BUILD_TYPE=Release \
@@ -94,6 +100,7 @@ emcmake cmake -G Ninja -B em-build-dependencies -S copasi-dependencies \
   -DBUILD_clapack=ON \
   -DCMAKE_PREFIX_PATH=em-dependencies
 cmake --build em-build-dependencies --config=Release
+unset CFLAGS CXXFLAGS
 
 git clone https://github.com/copasi/COPASI
 cd COPASI && gitTools/UpdateCopasiVersion --force && cd ..
@@ -113,7 +120,8 @@ emcmake cmake -G Ninja -B em-build-copasi -S COPASI \
   -DCMAKE_PREFIX_PATH=em-dependencies \
   -DDISABLE_STACK_PROTECTOR=ON \
   -DF2C_INTEGER=int \
-  -DF2C_LOGICAL=int
+  -DF2C_LOGICAL=int \
+  -DCOPASI_EMSCRIPTEN_WASM_EXCEPTIONS=ON
 
 cmake --build em-build-copasi --config=Release
 cmake --install em-build-copasi --config=Release

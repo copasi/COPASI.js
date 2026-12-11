@@ -894,6 +894,91 @@ TEST_CASE("Test access to data files", "[copasijs][parameter_estimation][data]")
 
 }
 
+TEST_CASE("Set experiment data", "[copasijs][parameter_estimation][data]")
+{
+  using nlohmann::ordered_json;
+
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/LM-test1.cps"));
+  REQUIRE(!model.empty());
+
+  auto names = getExperimentNames();
+  REQUIRE(!names.empty());
+  const std::string name = names[0];
+
+  // getExperimentData returns time, dependent, independent; the file layout
+  // follows the mapping columns
+  auto definition = ordered_json::parse(getExperimentDefinition(name));
+  const auto& mapping = definition["mapping"];
+  int timeColumn = -1, dependentColumn = -1, independentColumn = -1;
+  for (int column = 0; column < (int) mapping.size(); ++column)
+  {
+    const std::string role = mapping[column]["role"];
+    if (role == "Time") timeColumn = column;
+    else if (role == "dependent") dependentColumn = column;
+    else if (role == "independent") independentColumn = column;
+  }
+  REQUIRE(mapping.size() == 3);
+  REQUIRE(timeColumn >= 0);
+  REQUIRE(dependentColumn >= 0);
+  REQUIRE(independentColumn >= 0);
+
+  auto original = getExperimentData(name);
+  REQUIRE(original.size() == 100);
+  REQUIRE(original[0].size() == 3);
+
+  auto toFileLayout = [&](const std::vector<std::vector<double>>& rows)
+  {
+    std::vector<std::vector<double>> result;
+    for (const auto& row : rows)
+    {
+      std::vector<double> fileRow(3);
+      fileRow[timeColumn] = row[0];
+      fileRow[dependentColumn] = row[1];
+      fileRow[independentColumn] = row[2];
+      result.push_back(fileRow);
+    }
+    return result;
+  };
+
+  // fewer rows, and a value that needs more than 6 significant digits
+  std::vector<std::vector<double>> expected(original.begin(), original.begin() + 10);
+  expected[3][1] = 0.12345678901234567;
+
+  const std::string fileName = getTestFile("../example_files/set-experiment-data.tmp.txt");
+  REQUIRE(setExperimentData(name, fileName, toFileLayout(expected)));
+  auto readBack = getExperimentData(name);
+  REQUIRE(readBack.size() == expected.size());
+  REQUIRE(readBack[3][1] == expected[3][1]);
+  REQUIRE_THAT(readBack[9], Catch::Matchers::Equals(expected[9]));
+
+  auto def = ordered_json::parse(getExperimentDefinition(name));
+  REQUIRE(def["first_row"] == 1);
+  REQUIRE(def["last_row"] == 10);
+
+  // with a header row, the names are written first and no data row is lost
+  auto* dataModels = CRootContainer::getDatamodelList();
+  auto& dataModel = (*dataModels)[dataModels->size() - 1];
+  auto* task = dynamic_cast<CFitTask*>(&(*dataModel.getTaskList())["Parameter Estimation"]);
+  REQUIRE(task != nullptr);
+  auto* problem = dynamic_cast<CFitProblem*>(task->getProblem());
+  auto* experiment = problem->getExperimentSet().getExperiment(name);
+  REQUIRE(experiment != nullptr);
+  REQUIRE(experiment->setHeaderRow(1));
+
+  REQUIRE(setExperimentData(name, fileName, toFileLayout(expected)));
+  REQUIRE(experiment->getHeaderRow() == 1);
+  readBack = getExperimentData(name);
+  REQUIRE(readBack.size() == expected.size());
+  REQUIRE_THAT(readBack[0], Catch::Matchers::Equals(expected[0]));
+
+  // invalid input
+  REQUIRE_FALSE(setExperimentData("does-not-exist", fileName, toFileLayout(expected)));
+  REQUIRE_FALSE(setExperimentData(name, fileName, {}));
+
+  std::remove(fileName.c_str());
+}
+
 TEST_CASE("Test current fit helpers", "[copasijs][parameter_estimation][current_fit]")
 {
     Instance instance;

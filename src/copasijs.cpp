@@ -4536,32 +4536,51 @@ bool setExperimentData(const std::string& experimentName,
     return false;
 
   auto* exp = expSet.getExperiment(index);
-  if (!exp)
+  if (!exp || data.empty())
     return false;
 
-  // write data to file using the separator defined in the experiment
+  // keep the column names if the experiment has a header row; read them
+  // before the file is overwritten (fileName may be the current data file)
+  const unsigned C_INT32 noHeader = (unsigned C_INT32) C_INVALID_INDEX;
+  const bool hasHeader = exp->getHeaderRow() != noHeader && exp->readColumnNames();
+  const std::vector<std::string> columnNames = hasHeader ? exp->getColumnNames() : std::vector<std::string>();
 
+  // write data to file using the separator defined in the experiment
   std::ofstream file(fileName);
   if (!file.is_open())
     return false;
 
-  for (const auto& row : data)
+  file.precision(std::numeric_limits<double>::max_digits10);
+
+  auto writeRow = [&](const auto& row)
   {
     for (size_t i = 0; i < row.size(); ++i)
     {
-      file << row[i];
-      if (i < row.size() - 1)
+      if (i > 0)
         file << exp->getSeparator();
+      file << row[i];
     }
-    file << std::endl;
-  }
+    file << "\n";
+  };
+
+  if (hasHeader)
+    writeRow(columnNames);
+
+  for (const auto& row : data)
+    writeRow(row);
+
   file.close();
+  if (file.fail())
+    return false;
 
+  // header (if any) in row 1, data directly after it
   exp->setFileName(fileName);
+  exp->setHeaderRow(hasHeader ? 1 : noHeader);
   exp->setFirstRow(1);
-  exp->setLastRow(data.size());
+  exp->setLastRow((unsigned C_INT32) data.size() + (hasHeader ? 1 : 0));
 
-  return true;
+  // re-read the data, as setExperimentFilename does
+  return expSet.compile(&(pDataModel->getModel()->getMathContainer()));
 }
 
 bool setExperimentFilename(const std::string& experimentName, const std::string& fileName)
@@ -5377,6 +5396,10 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getExperimentNames", &getExperimentNames);
   emscripten::function("getExperimentDefinition", &getExperimentDefinition);
   emscripten::function("getExperimentDefinitions", &getExperimentDefinitions);
+  emscripten::function("getExperimentData", optional_override([](const std::string& experimentName)
+    { return getExperimentData(experimentName); }));
+  emscripten::function("getExperimentData", optional_override([](const std::string& experimentName, bool includeIndependent)
+    { return getExperimentData(experimentName, includeIndependent); }));
   emscripten::function("setExperimentData", &setExperimentData);
   emscripten::function("setExperimentFilename", &setExperimentFilename);
   emscripten::function("setExperimentDefinition", &setExperimentDefinition);

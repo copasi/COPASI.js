@@ -1,5 +1,3 @@
-import type exp from "constants";
-
 export interface SimResult {
     num_variables: number;
     recorded_steps: number;
@@ -175,8 +173,74 @@ export interface ModelInfo {
     messages: string;
 }
 
+/**
+ * A bound of an optimization / fit item: a number when finite, otherwise
+ * "-inf", "inf", a percentage such as "-10%", or the CN of a model object.
+ */
+export type OptBound = number | string;
+
+/** An optimization item or constraint, as used by optItems / optConstraints. */
+export interface OptItem {
+    name?: string;
+    object_cn?: string;
+    lower?: OptBound | null;
+    upper?: OptBound | null;
+    /** display name of the object referenced by `lower`; resolved to a CN when `lower` is not given */
+    lower_name?: string;
+    /** display name of the object referenced by `upper`; resolved to a CN when `upper` is not given */
+    upper_name?: string;
+    /** not present for constraints */
+    start?: number;
+}
+
+/** A fit item or constraint, as used by fitItems / fitConstraints. */
+export interface FitItem extends OptItem {
+    /** names of the experiments the item applies to (empty: all) */
+    affected?: string[];
+    /** names of the validation experiments the item applies to (empty: all) */
+    affected_validation?: string[];
+}
+
+/** Result of computeFitTrajectory / computeFitSteadyState. */
+export interface FitExperimentResult {
+    name: string;
+    type: string;
+    exp_data: number[][];
+    dependent_cn: string[];
+    simulated_data: number[][];
+    [key: string]: unknown;
+}
+
 export default class COPASI {
     constructor(module: any);
+
+    /** Time course method names. */
+    readonly TC: {
+        readonly LSODA: 'Deterministic (LSODA)';
+        readonly RADAU5: 'Deterministic (RADAU5)';
+        readonly DIRECT_METHOD: 'Stochastic (Direct method)';
+        readonly GIBSON_BRUCK: 'Stochastic (Gibson + Bruck)';
+        readonly TAULEAP: 'Stochastic (τ-Leap)';
+    };
+
+    /** Task names. */
+    readonly TaskNames: {
+        readonly TimeCourse: 'Time-Course';
+        readonly SteadyState: 'Steady-State';
+        readonly MetabolicControlAnalysis: 'Metabolic Control Analysis';
+        readonly LinearNoiseApproximation: 'Linear Noise Approximation';
+        readonly ParameterEstimation: 'Parameter Estimation';
+        readonly Optimization: 'Optimization';
+    };
+
+    readonly Module: any;
+
+    initCps(): number;
+    destroy(): void;
+    getVersion(): string;
+    getMessages(start?: number, filter?: string): string;
+    clearMessages(): void;
+
     reset(): void;
     resetAll(): void;
     readonly version: string;
@@ -185,7 +249,6 @@ export default class COPASI {
     loadExample(path: string) : ModelInfo;
     loadModel(modelCode: string): ModelInfo;
     newModel(): ModelInfo;
-    loadFromFile(modelFile: string): ModelInfo;
     loadCombineArchive(modelFile: string): ModelInfo;
     applyModelChanges(changes: ModelChanges | string): ModelInfo;
     selectionList: string[];
@@ -197,7 +260,10 @@ export default class COPASI {
     simulateEx(startTime : number, endTime : number, numPoints : number, includeData?: boolean) : SimResult;
     simulateEx2D(startTime : number, endTime : number, numPoints : number) : number[][];
     simulateYaml(yamlProcessingOptions : string|object, includeData?: boolean) : SimResult;
-    simulateYaml2D(yamlProcessingOptions : string|object) : SimResult;
+    simulateYaml2D(yamlProcessingOptions : string|object) : number[][];
+    oneStep(startTime: number, stepSize: number): number;
+    get timeCourseSettings(): object;
+    set timeCourseSettings(value: object | string);
     readonly simulationMatrix: SimulationMatrix;
     getValue(nameOrId: string): number;
     setValue(nameOrId: string, value: number): void;
@@ -250,23 +316,27 @@ export default class COPASI {
     getSteadyStateStatus(): string;
     getStabilityAnalysis(): string;
     getTaskSettings(taskName: string): object;
-    setTaskSettings(taskName: string, settings: object): void;
+    setTaskSettings(taskName: string, settings: object | string): boolean;
     getLNAResults(scaled?: boolean): object;
     runLNA(useInitialValues?: boolean): boolean;
 
     runOptimization(useInitialValues?: boolean): boolean;
-    optItems: object;
-    optConstraints: object;
+    get optItems(): OptItem[];
+    set optItems(value: OptItem[] | string);
+    get optConstraints(): OptItem[];
+    set optConstraints(value: OptItem[] | string);
     readonly optSolution: object;
     readonly optStatistic: object;
 
     runParameterEstimation(useInitialValues?: boolean): boolean;
     readonly correlationMatrix: object;
     readonly fischerInformationMatrix: object;
-    readonly indent: number;
+    indent: number;
     readonly fitSolution: object;
-    fitItems: object;
-    fitConstraints: object;
+    get fitItems(): FitItem[];
+    set fitItems(value: FitItem[] | string);
+    get fitConstraints(): FitItem[];
+    set fitConstraints(value: FitItem[] | string);
     readonly fitStatistic: object;
 
     runTask(taskName: string, useInitialValues?: boolean): boolean;
@@ -276,18 +346,28 @@ export default class COPASI {
     readonly experimentDefinitions: object;
     
     getCurrentFit(computeCurrentSolution?: boolean): object;
-    
-    setExperimentDefinition(experimentName: string, experimentDefinition: object): boolean;
+    computeCurrentFitSolution(): boolean;
+    /** null if the experiment does not exist or could not be simulated */
+    computeFitTrajectory(experimentName: string): FitExperimentResult | null;
+    /** null if the experiment does not exist or could not be computed */
+    computeFitSteadyState(experimentName: string): FitExperimentResult | null;
+
+    setExperimentDefinition(experimentName: string, experimentDefinition: object | string): boolean;
     getExperimentDefinition(experimentName: string): object;
     setExperimentFilename(experimentName: string, experimentFilename: string): boolean;
-    
+    /** rows of time (time course only), dependent and (optionally) independent values */
+    getExperimentData(experimentName: string, includeIndependent?: boolean): number[][];
+    /** rows in the column layout of the experiment's mapping; writes fileName */
+    setExperimentData(experimentName: string, fileName: string, data: number[][]): boolean;
+
     convertToIrreversible(): object;
 
-    mcaSettings: object;
-    mcaProtocol: string;
+    get mcaSettings(): object;
+    set mcaSettings(value: object | string);
+    readonly mcaProtocol: string;
 
-    lnaSettings: object;
+    get lnaSettings(): object;
+    set lnaSettings(value: object | string);
 }
 
 export {COPASI};
-export default COPASI;

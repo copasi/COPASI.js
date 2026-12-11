@@ -194,6 +194,57 @@ test('runs parameter estimation for LM-test1 example', async () => {
     instance.destroy();
 });
 
+test('fit helpers and experiment data for LM-test1 example', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+
+    const info = instance.loadExample('/LM-test1.cps');
+    assert.equal(info.status, 'success');
+
+    const names = instance.experimentNames;
+    assert.ok(names.length > 0);
+    const name = names[0];
+
+    // fit helpers
+    assert.equal(instance.computeCurrentFitSolution(), true);
+    const trajectory = instance.computeFitTrajectory(name);
+    assert.ok(trajectory);
+    assert.equal(trajectory.name, name);
+    assert.ok(trajectory.simulated_data.length > 0);
+    assert.equal(instance.computeFitTrajectory('does-not-exist'), null);
+    assert.equal(instance.computeFitSteadyState('does-not-exist'), null);
+
+    // experiment data: rows of time, dependent, independent
+    const data = instance.getExperimentData(name);
+    assert.equal(data.length, 100);
+    assert.equal(data[0].length, 3);
+    assert.equal(instance.getExperimentData(name, false)[0].length, 2);
+    assert.deepEqual(instance.getExperimentData('does-not-exist'), []);
+
+    // setExperimentData expects the file layout given by the mapping
+    const mapping = instance.getExperimentDefinition(name).mapping;
+    const column = (role) => mapping.findIndex((entry) => entry.role === role);
+    const [time, dependent, independent] = [column('Time'), column('dependent'), column('independent')];
+    assert.ok(time >= 0 && dependent >= 0 && independent >= 0);
+
+    const expected = data.slice(0, 10).map((row) => row.slice());
+    expected[3][1] = 0.12345678901234567;
+    const fileRows = expected.map((row) => {
+        const fileRow = new Array(mapping.length).fill(0);
+        fileRow[time] = row[0];
+        fileRow[dependent] = row[1];
+        fileRow[independent] = row[2];
+        return fileRow;
+    });
+
+    assert.equal(instance.setExperimentData(name, '/set-experiment-data.txt', fileRows), true);
+    assert.deepEqual(instance.getExperimentData(name), expected);
+    assert.equal(instance.setExperimentData(name, '/set-experiment-data.txt', []), false);
+
+    // cleanup
+    instance.destroy();
+});
+
 test('loads YeastGlycolysis model', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

@@ -1360,21 +1360,24 @@ class COPASI {
      *     "filename": "data.csv",
      *     "type": "Time-Course" | "Steady-State",
      *     "separator": "\t",
-     *     "first_row": "1",
-     *     "last_row": "10",
+     *     "first_row": 1,
+     *     "last_row": 10,
      *     "weight_method": "Mean" | "Mean Square" | "Standard Deviation" | "Value Scaling",
-     *     "normalize_per_experiment": "false",
-     *     "mapping": [{'column': 0,
-     *         'type': 'independent',
-     *         'cn': 'CN=Root,Model=Kinetics of a  Michaelian enzyme measured spectrophotometrically,Vector=Compartments[compartment],Vector=Metabolites[S],Reference=InitialConcentration',
-     *         'object': '[S]_0'},
-     *        {'column': 1, 'type': 'time'},
-     *        {'column': 2,
-     *         'type': 'dependent',
-     *         'cn': 'CN=Root,Model=Kinetics of a  Michaelian enzyme measured spectrophotometrically,Vector=Values[signal],Reference=Value',
-     *         'object': 'Values[signal]'}]
+     *     "normalize_per_experiment": false,
+     *     "num_rows": 10,
+     *     "num_cols": 3,
+     *     "mapping": [
+     *       { "object_cn": "CN=Root,Model=...,Vector=Metabolites[S],Reference=InitialConcentration",
+     *         "role": "independent", "name": "[S]_0", ... },
+     *       { "object_cn": "...", "role": "Time", ... },
+     *       { "object_cn": "CN=Root,Model=...,Vector=Values[signal],Reference=Value",
+     *         "role": "dependent", "name": "Values[signal]", ... }
+     *     ]
      * }
      * ```
+     *
+     * The position of an entry in `mapping` is its column in the data file.
+     * `role` is one of `"ignored"`, `"independent"`, `"dependent"` or `"Time"`.
      */
     getExperimentDefinition(experimentName) {
         return JSON.parse(this.Module.getExperimentDefinition(experimentName));
@@ -1409,6 +1412,110 @@ class COPASI {
      */
     getCurrentFit(computeCurrentSolution = true) {
         return JSON.parse(this.Module.getCurrentFit(computeCurrentSolution));
+    }
+
+    /**
+     * Applies the current parameter estimation values to the model.
+     *
+     * Runs the statistics of the parameter estimation task, so that
+     * {@link COPASI#computeFitTrajectory} and {@link COPASI#computeFitSteadyState}
+     * simulate with the current fit parameter values.
+     *
+     * @returns {boolean} true if successful
+     */
+    computeCurrentFitSolution() {
+        return this.Module.computeCurrentFitSolution();
+    }
+
+    /**
+     * Simulates a time-course experiment with the current model state.
+     *
+     * Call {@link COPASI#computeCurrentFitSolution} first to use the current
+     * fit parameter values.
+     *
+     * @param {string} experimentName the name of the experiment to simulate
+     * @returns {object|null} `name`, `type`, `exp_data`, `dependent_cn` and
+     *          `simulated_data` of the experiment, or null if the experiment
+     *          does not exist or could not be simulated
+     */
+    computeFitTrajectory(experimentName) {
+        return this._parseOrNull(this.Module.computeFitTrajectory(experimentName));
+    }
+
+    /**
+     * Computes the steady state for a steady-state experiment with the current
+     * model state.
+     *
+     * Call {@link COPASI#computeCurrentFitSolution} first to use the current
+     * fit parameter values.
+     *
+     * @param {string} experimentName the name of the experiment to simulate
+     * @returns {object|null} `name`, `type`, `exp_data`, `dependent_cn` and
+     *          `simulated_data` of the experiment, or null if the experiment
+     *          does not exist or could not be computed
+     */
+    computeFitSteadyState(experimentName) {
+        return this._parseOrNull(this.Module.computeFitSteadyState(experimentName));
+    }
+
+    /**
+     * Returns the data of an experiment, as read from its data file.
+     *
+     * Each row holds the time (for time-course experiments), then the
+     * dependent columns, then (if requested) the independent columns. This is
+     * the order of the mapping types, not necessarily the column order of the
+     * data file.
+     *
+     * @param {string} experimentName the name of the experiment
+     * @param {boolean} [includeIndependent=true] whether to include the
+     *        independent columns
+     * @returns {number[][]} one array per data row; empty if the experiment
+     *          does not exist
+     */
+    getExperimentData(experimentName, includeIndependent = true) {
+        return this._vector2dToArray(this.Module.getExperimentData(experimentName, includeIndependent));
+    }
+
+    /**
+     * Replaces the data of an experiment.
+     *
+     * Writes the rows to `fileName` (overwriting it) with the experiment's
+     * separator, and points the experiment at that file. Each row must follow
+     * the column layout of the experiment's mapping (see
+     * {@link COPASI#getExperimentDefinition}): `data[row][column]`. If the
+     * experiment has a header row, its column names are written first.
+     *
+     * @param {string} experimentName the name of the experiment
+     * @param {string} fileName the file to write (in the WASM file system)
+     * @param {number[][]} data the rows to write; must not be empty
+     * @returns {boolean} true if successful
+     */
+    setExperimentData(experimentName, fileName, data) {
+        var rows = new this.Module.DoubleVectorVector();
+        try {
+            data.forEach((row) => {
+                var vector = new this.Module.DoubleVector();
+                try {
+                    row.forEach((value) => vector.push_back(value));
+                    rows.push_back(vector);
+                } finally {
+                    vector.delete();
+                }
+            });
+            return this.Module.setExperimentData(experimentName, fileName, rows);
+        } finally {
+            rows.delete();
+        }
+    }
+
+    /**
+     * Parses a JSON string, returning null for an empty string.
+     * @private
+     * @param {string} text the JSON text
+     * @returns {object|null} the parsed value
+     */
+    _parseOrNull(text) {
+        return text ? JSON.parse(text) : null;
     }
 
 

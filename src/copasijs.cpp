@@ -4218,44 +4218,112 @@ std::string getSimulationResults()
   return convertTimeSeriesToJSON(task->getTimeSeries()).dump(mIndent);
 }
 
-std::string simulateJSON(ordered_json& yaml, bool includeData)
+namespace
+{
+// Index of the time in the math container's initial state, which is the state
+// a time course starts from. With "update model" (the default) it is the end
+// state of the previous run, i.e. the model's current state.
+size_t initialStateTimeIndex(const CMathContainer& container)
+{
+  return container.getCountFixed() + container.getCountFixedEventTargets();
+}
+
+void setInitialStateTime(double time)
+{
+  auto& container = pDataModel->getModel()->getMathContainer();
+  container.getInitialState()[initialStateTimeIndex(container)] = time;
+  // push to the model too, so that a recompile during initialize keeps it
+  container.pushInitialState();
+}
+
+// Labels the current state with startTime for the duration of one run and
+// puts the model's previous initial time back afterwards, however the run
+// ends. CCopasiTask::restore sets the initial time to 0 (autonomous models)
+// or to the end time (time-dependent models); restoring the previous value
+// keeps simulate() and reset() starting at the model's own initial time.
+// The model's current time stays at the end time of the run.
+class InitialTimeLabel
+{
+public:
+  explicit InitialTimeLabel(double startTime)
+  {
+    auto* pModel = pDataModel->getModel();
+    pModel->compileIfNecessary(nullptr);
+    auto& container = pModel->getMathContainer();
+    mPrevious = container.getInitialState()[initialStateTimeIndex(container)];
+    setInitialStateTime(startTime);
+  }
+
+  ~InitialTimeLabel()
+  {
+    try
+    {
+      setInitialStateTime(mPrevious);
+    }
+    catch (...)
+    {
+    }
+  }
+
+private:
+  double mPrevious = 0;
+};
+
+// Runs the time course with the settings in yaml. With pStartTime the run
+// continues from the current state labelled as *pStartTime (agreed
+// simulation API semantics); without it the run starts at the model's initial
+// time. Returns an empty string on success, otherwise the error messages.
+std::string runTimeCourse(ordered_json& yaml, const double* pStartTime, CTrajectoryTask*& task)
+{
+  invalidateSimulationMatrix();
+  ensureModel();
+
+  CCopasiMessage::clearDeque();
+
+  task = getTaskPtr<CTrajectoryTask>("Time-Course");
+  if (task == nullptr)
+    return "Time-Course task not available.";
+
+  if (mAutoUpdateModel)
+    task->setUpdateModel(true);
+
+  auto* problem = dynamic_cast<CTrajectoryProblem*>(task->getProblem());
+
+  applyYaml(yaml);
+  if (problem != nullptr)
+    problem->setTimeSeriesRequested(true);
+
+  size_t pos = CCopasiMessage::size();
+
+  setSelectionList(mSelectionList);
+
+  DataHandlerInterfaceGuard handlerGuard(pDataModel, mpDataHandler);
+
+  std::unique_ptr<InitialTimeLabel> label;
+  if (pStartTime != nullptr)
+    label = std::make_unique<InitialTimeLabel>(*pStartTime);
+
+  if (!task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr))
+    return getMessages(pos, "No Output");
+
+  if (!task->process(true))
+    return getMessages(pos, "No Output");
+
+  if (!task->restore())
+    return getMessages(pos, "No Output");
+
+  mSimulationRecorded = true;
+  return {};
+}
+
+std::string simulateLabelledJSON(ordered_json& yaml, bool includeData, const double* pStartTime)
 {
   try
   {
-    invalidateSimulationMatrix();
-    ensureModel();
-
-    CCopasiMessage::clearDeque();
-
-    auto* task = getTaskPtr<CTrajectoryTask>("Time-Course");
-    if (task == nullptr)
-      return jsonError("Time-Course task not available.");
-
-    if (mAutoUpdateModel)
-      task->setUpdateModel(true);
-
-    auto* problem = dynamic_cast<CTrajectoryProblem*>(task->getProblem());
-
-    applyYaml(yaml);
-    if (problem != nullptr)
-      problem->setTimeSeriesRequested(true);
-
-    size_t pos = CCopasiMessage::size();
-
-    setSelectionList(mSelectionList);
-
-    DataHandlerInterfaceGuard handlerGuard(pDataModel, mpDataHandler);
-
-    if (!task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr))
-      return jsonError(getMessages(pos, "No Output"));
-
-    if (!task->process(true))
-      return jsonError(getMessages(pos, "No Output"));
-
-    if (!task->restore())
-      return jsonError(getMessages(pos, "No Output"));
-
-    mSimulationRecorded = true;
+    CTrajectoryTask* task = nullptr;
+    auto error = runTimeCourse(yaml, pStartTime, task);
+    if (!error.empty())
+      return jsonError(error);
 
     if (mpDataHandler)
       return convertDataHandlerToJSON(*mpDataHandler, includeData).dump(mIndent);
@@ -4270,6 +4338,12 @@ std::string simulateJSON(ordered_json& yaml, bool includeData)
   {
     return jsonError(e.what());
   }
+}
+}
+
+std::string simulateJSON(ordered_json& yaml, bool includeData)
+{
+  return simulateLabelledJSON(yaml, includeData, nullptr);
 }
 
 std::string getTimeCourseSettings()
@@ -5055,13 +5129,25 @@ std::string simulateEx(double timeStart, double timeEnd, int numPoints, bool inc
   if (numPoints < 1)
     numPoints = 1;
 
+  // agreed simulation API: continue from the current state,
+  // labelled as timeStart, for timeEnd - timeStart
   yaml["problem"]["StepNumber"] = numPoints;
   yaml["problem"]["OutputStartTime"] = timeStart;
-  yaml["problem"]["Duration"] = timeEnd;
+  yaml["problem"]["Duration"] = timeEnd - timeStart;
   double stepSize = (timeEnd - timeStart) / numPoints;
   yaml["problem"]["StepSize"] = stepSize;
   yaml["problem"]["AutomaticStepSize"] = false;
-  return simulateJSON(yaml, includeData);
+  auto result = simulateLabelledJSON(yaml, includeData, &timeStart);
+
+  // The interval stays in the time course settings (as before). Its output
+  // start was absolute for this run; make it the model's initial time, so that
+  // simulate() with these settings records the whole interval.
+  auto* task = getTaskPtr<CTrajectoryTask>("Time-Course");
+  auto* problem = task ? dynamic_cast<CTrajectoryProblem*>(task->getProblem()) : nullptr;
+  if (problem != nullptr && pDataModel != nullptr && pDataModel->getModel() != nullptr)
+    problem->setOutputStartTime(pDataModel->getModel()->getInitialTime());
+
+  return result;
 }
 
 std::vector<std::string> getReactionNames()
@@ -5166,18 +5252,41 @@ std::vector<double> getLocalParameterValues()
 
 double oneStep(double startTime, double stepSize)
 {
-  ordered_json yaml;
-  yaml["problem"]["StepSize"] = stepSize;
-  yaml["problem"]["OutputStartTime"] = startTime;
-  yaml["problem"]["Duration"] = startTime + stepSize;
-  auto result = simulateJSON(yaml, false);
+  // agreed simulation API: continue from the current state,
+  // labelled as startTime, for stepSize. Before, Duration was startTime +
+  // stepSize, so every step integrated further than the last.
   try
   {
-    auto j = ordered_json::parse(result);
-    if (j.contains("status") && j["status"] == "error")
+    ensureModel();
+    auto* task = getTaskPtr<CTrajectoryTask>("Time-Course");
+    auto* problem = task ? dynamic_cast<CTrajectoryProblem*>(task->getProblem()) : nullptr;
+    if (problem == nullptr)
+      return std::numeric_limits<double>::quiet_NaN();
+
+    // a step must not change the time course settings used by simulate()
+    const bool automatic = problem->getAutomaticStepSize();
+    const C_FLOAT64 duration = problem->getDuration();
+    const unsigned C_INT32 steps = problem->getStepNumber();
+    const C_FLOAT64 outputStart = problem->getOutputStartTime();
+
+    ordered_json yaml;
+    yaml["problem"]["AutomaticStepSize"] = false;
+    yaml["problem"]["Duration"] = stepSize;
+    yaml["problem"]["StepNumber"] = 1;
+    yaml["problem"]["OutputStartTime"] = startTime;
+
+    CTrajectoryTask* pTask = nullptr;
+    auto error = runTimeCourse(yaml, &startTime, pTask);
+
+    problem->setAutomaticStepSize(automatic);
+    problem->setDuration(duration);
+    problem->setStepNumber(steps);
+    problem->setOutputStartTime(outputStart);
+
+    if (!error.empty())
       return std::numeric_limits<double>::quiet_NaN();
   }
-  catch (const std::exception&)
+  catch (...)
   {
     return std::numeric_limits<double>::quiet_NaN();
   }

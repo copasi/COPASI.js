@@ -67,8 +67,8 @@ if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# Native WASM exceptions: about 2x faster than the JS-emulated -fexceptions
-# (ADR 0003, P2.1). All linked WASM code must use the same model, so COPASI
+# Native WASM exceptions: about 2x faster than the JS-emulated -fexceptions.
+# All linked WASM code must use the same model, so COPASI
 # and its dependencies have to be built with -fwasm-exceptions as well (see
 # .github/workflows/emscripten.yml). Needs Node 17+ / browsers from 2022.
 set(COPASIJS_OPT_FLAGS "-fwasm-exceptions")

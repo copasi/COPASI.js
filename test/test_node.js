@@ -8,7 +8,7 @@ const COPASI = require('./copasi.js');
 
 const inputModelPath = process.argv[2];
 // Tests on large models (NF-kappaB, covid) take longer and are off in CI;
-// dev/em-test.sh turns them on. ADR 0003 P1.4.
+// dev/em-test.sh turns them on.
 const LARGE_MODELS = process.env.COPASIJS_TEST_LARGE_MODELS === '1';
 const largeModelsOnly = LARGE_MODELS ? false : 'large model; set COPASIJS_TEST_LARGE_MODELS=1 to run';
 const himmelblauPath = path.resolve(__dirname, '../example_files/HimmelblauFunction.cps');
@@ -409,7 +409,7 @@ test('returns a shared simulation matrix without JSON columns', async () => {
     instance.destroy();
 });
 
-// ADR 0003 P1.1: recompiling a model with many events (covid.cps has 360)
+// Recompiling a model with many events (covid.cps has 360)
 // leaked ~450 MB per compile in COPASI's CMathContainer::relocate, so the 6th
 // model change exhausted the 2 GB heap and crashed.
 test('repeated model changes on a model with many events', { skip: largeModelsOnly }, async () => {
@@ -431,7 +431,7 @@ test('repeated model changes on a model with many events', { skip: largeModelsOn
     instance.destroy();
 });
 
-// ADR 0003 P1.4: repeated loads, simulations and value changes must neither
+// Repeated loads, simulations and value changes must neither
 // fail nor grow the heap. The small models run everywhere (CI included); the
 // large ones only with COPASIJS_TEST_LARGE_MODELS=1. covid leaked ~450 MB per
 // recompile before the COPASI relocate fix, far above the limit below.
@@ -513,3 +513,85 @@ for (const [file, large] of [
         instance.destroy();
     });
 }
+
+// oneStep and simulateEx follow the agreed simulation API. A run continues from the current state, labelled with
+// the requested start time; it never resets and never integrates up to the start.
+test('oneStep and simulateEx follow the agreed simulation API time semantics', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    // reference: one run from the initial state, dt = 0.001
+    instance.reset();
+    const ref = instance.simulateEx2D(0, 10, 10001);
+    const stateAt = (t) => ref[Math.round(t * 1000)].slice(1);
+    const state = () => instance.selectedValues.slice(1);
+    const close = (actual, expected, what) => {
+        for (let i = 0; i < expected.length; i++) {
+            const tol = 1e-5 * Math.max(1, Math.abs(expected[i]));
+            assert.ok(Math.abs(actual[i] - expected[i]) <= tol,
+                `${what}: [${actual}] differs from [${expected}]`);
+        }
+    };
+    const stepTo = (end) => { instance.reset(); let t = 0; while (t < end - 1e-9) t = instance.oneStep(t, 0.1); };
+    const ends = (rows) => [rows[0].slice(1), rows[rows.length - 1].slice(1)];
+
+    // stepping from 0 follows the reference
+    instance.reset();
+    let t = 0;
+    for (let i = 1; i <= 20; i++) {
+        t = instance.oneStep(t, 0.1);
+        assert.ok(Math.abs(instance.selectedValues[0] - t) < 1e-9, `model time after step ${i}`);
+        close(state(), stateAt(t), `step ${i}`);
+    }
+
+    // a later start time labels the current state
+    instance.reset();
+    assert.ok(Math.abs(instance.oneStep(1.0, 0.1) - 1.1) < 1e-12);
+    close(state(), stateAt(0.1), 'oneStep(1.0, 0.1) after reset');
+
+    // an earlier start time continues without reset
+    stepTo(2.0);
+    assert.ok(Math.abs(instance.oneStep(0, 0.1) - 0.1) < 1e-12);
+    close(state(), stateAt(2.1), 'oneStep(0, 0.1) at t = 2');
+
+    // repeated simulateEx continues from the end state
+    instance.reset();
+    instance.simulateEx2D(0, 1, 11);
+    let [first, last] = ends(instance.simulateEx2D(0, 1, 11));
+    close(first, stateAt(1), 'second simulateEx(0, 1) start');
+    close(last, stateAt(2), 'second simulateEx(0, 1) end');
+
+    // simulateEx with a later start labels the current state
+    instance.reset();
+    const later = instance.simulateEx2D(2, 3, 11);
+    assert.ok(Math.abs(later[0][0] - 2) < 1e-12 && Math.abs(later[10][0] - 3) < 1e-12, 'labels 2..3');
+    [first, last] = ends(later);
+    close(first, stateAt(0), 'simulateEx(2, 3) start');
+    close(last, stateAt(1), 'simulateEx(2, 3) end');
+
+    // simulateEx after stepping continues from the stepped state
+    stepTo(2.0);
+    [first, last] = ends(instance.simulateEx2D(0, 1, 11));
+    close(first, stateAt(2), 'simulateEx(0, 1) after stepping, start');
+    close(last, stateAt(3), 'simulateEx(0, 1) after stepping, end');
+
+    // reset returns to the initial time and state
+    instance.oneStep(5.0, 0.1);
+    instance.reset();
+    close(instance.selectedValues, [0, 3, 3], 'reset');
+
+    // the cost of a step does not depend on the start time (was ~150x at 1000)
+    const cost = (t0) => {
+        instance.reset();
+        const start = process.hrtime.bigint();
+        for (let i = 0; i < 50; i++) instance.oneStep(t0, 0.1);
+        return Number(process.hrtime.bigint() - start);
+    };
+    cost(0); // warm up
+    const ratio = cost(1000) / cost(0);
+    assert.ok(ratio < 3, `oneStep at t0 = 1000 costs ${ratio.toFixed(1)}x as much as at t0 = 0`);
+
+    instance.destroy();
+});

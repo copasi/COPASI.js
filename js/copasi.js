@@ -124,14 +124,22 @@ class COPASI {
     }
 
     /**
-     * Runs a simulation for one output step.
+     * Advances the model by one step.
      *
-     * This is a convenience function equivalent to
-     * `simulateEx(startTime, startTime + stepSize, 1)`.
+     * The step continues from the model's current state, which is labelled
+     * with `startTime`, and integrates `stepSize`. It never resets the model
+     * and never integrates up to `startTime`: call {@link COPASI#reset} to
+     * start again from the initial state. Afterwards the model's time is
+     * `startTime + stepSize`. The time course settings are not changed.
      *
-     * @param {number} startTime the start time of the step
-     * @param {number} stepSize the size of the step
-     * @returns {number} the end time of the simulation
+     * @example
+     * copasi.reset();
+     * let t = 0;
+     * while (t < 10) t = copasi.oneStep(t, 0.1);
+     *
+     * @param {number} startTime the time of the current state
+     * @param {number} stepSize the length of the step
+     * @returns {number} the end time `startTime + stepSize`, or NaN on error
      */
     oneStep(startTime, stepSize) {
         return this.Module.oneStep(startTime, stepSize);
@@ -204,10 +212,18 @@ class COPASI {
     }
 
     /**
-     * simulates the currently loaded model from startTime to 
+     * simulates the currently loaded model from startTime to
      * endTime with numPoints points.
-     * 
-     * @param {number} startTime
+     *
+     * The run continues from the model's current state, which is labelled
+     * with `startTime`, and integrates `endTime - startTime`. It never resets
+     * the model and never integrates up to `startTime`: call
+     * {@link COPASI#reset} first to simulate from the initial state. To skip
+     * a transient, use {@link COPASI#simulateYaml} with `OutputStartTime`.
+     * (Before 0.1.0 a `startTime` after the initial time integrated silently
+     * from the initial time up to `startTime`.)
+     *
+     * @param {number} startTime the time of the current state
      * @param {number} endTime
      * @param {number} numPoints
      * @param {boolean} [includeData=true] when false, numeric columns are omitted
@@ -219,13 +235,13 @@ class COPASI {
     }
 
     /**
-     * simulates the currently loaded model from startTime to 
-     * endTime with numPoints points.
-     * 
-     * @param {number} startTime
+     * simulates the currently loaded model from startTime to
+     * endTime with numPoints points, see {@link COPASI#simulateEx}.
+     *
+     * @param {number} startTime the time of the current state
      * @param {number} endTime
      * @param {number} numPoints
-     * 
+     *
      * @returns {number[][]} simulation results as 2D array
      */
     simulateEx2D(startTime, endTime, numPoints) {

@@ -124,6 +124,164 @@ TEST_CASE("Load Model", "[copasijs][brusselator]")
     REQUIRE(json["columns"][0].size() == json["recorded_steps"].get<int>());
 }
 
+// oneStep and simulateEx follow the agreed simulation API. A run continues
+// from the current state, labelled with the requested start time; it never
+// resets and never integrates up to the start.
+namespace
+{
+struct Reference
+{
+  std::vector<double> data; // rows of Time, X, Y; dt = 0.001
+  size_t cols = 0;
+
+  // X and Y of the reference at time t
+  std::vector<double> stateAt(double t) const
+  {
+    size_t row = static_cast<size_t>(t * 1000.0 + 0.5);
+    return {data[row * cols + 1], data[row * cols + 2]};
+  }
+};
+
+Reference brusselatorReference()
+{
+  reset();
+  simulateEx(0, 10, 10001, false);
+  Reference ref;
+  ref.data = getSimulationMatrixData();
+  ref.cols = getSimulationMatrixCols();
+  REQUIRE(ref.cols == 3);
+  REQUIRE(getSimulationMatrixRows() == 10001);
+  reset();
+  return ref;
+}
+
+std::vector<double> currentState()
+{
+  auto values = getSelectionValues();
+  return {values[1], values[2]};
+}
+
+std::vector<std::vector<double>> matrixRows()
+{
+  const auto& data = getSimulationMatrixData();
+  size_t cols = getSimulationMatrixCols();
+  std::vector<std::vector<double>> rows;
+  for (size_t r = 0; r < getSimulationMatrixRows(); ++r)
+    rows.emplace_back(data.begin() + r * cols, data.begin() + (r + 1) * cols);
+  return rows;
+}
+
+void stepTo(double end, double h)
+{
+  reset();
+  double t = 0;
+  while (t < end - 1e-9)
+    t = oneStep(t, h);
+}
+
+const auto close = [](const std::vector<double>& expected)
+{
+  return Catch::Matchers::Approx(expected).epsilon(1e-5);
+};
+}
+
+TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantics", "[copasijs][timesemantics]")
+{
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(!model.empty());
+  const auto ref = brusselatorReference();
+
+  SECTION("stepping from 0 follows the reference")
+  {
+    double t = 0;
+    for (int i = 1; i <= 20; ++i)
+    {
+      double next = oneStep(t, 0.1);
+      CAPTURE(i, t, next);
+      REQUIRE(next == Approx(t + 0.1));
+      t = next;
+      REQUIRE(getSelectionValues()[0] == Approx(t));
+      REQUIRE_THAT(currentState(), close(ref.stateAt(t)));
+    }
+  }
+
+  SECTION("oneStep with a later start time labels the current state")
+  {
+    REQUIRE(oneStep(1.0, 0.1) == Approx(1.1));
+    REQUIRE(getSelectionValues()[0] == Approx(1.1));
+    REQUIRE_THAT(currentState(), close(ref.stateAt(0.1)));
+  }
+
+  SECTION("oneStep with an earlier start time continues without reset")
+  {
+    stepTo(2.0, 0.1);
+    REQUIRE_THAT(currentState(), close(ref.stateAt(2.0)));
+    REQUIRE(oneStep(0, 0.1) == Approx(0.1));
+    REQUIRE(getSelectionValues()[0] == Approx(0.1));
+    REQUIRE_THAT(currentState(), close(ref.stateAt(2.1)));
+  }
+
+  SECTION("repeated simulateEx continues from the end state")
+  {
+    simulateEx(0, 1, 11, false);
+    simulateEx(0, 1, 11, false);
+    auto rows = matrixRows();
+    REQUIRE(rows.size() == 11);
+    REQUIRE(rows.front()[0] == Approx(0));
+    REQUIRE(rows.back()[0] == Approx(1));
+    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), close(ref.stateAt(1)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(2)));
+  }
+
+  SECTION("simulateEx with a later start time labels the current state")
+  {
+    simulateEx(2, 3, 11, false);
+    auto rows = matrixRows();
+    REQUIRE(rows.size() == 11);
+    REQUIRE(rows.front()[0] == Approx(2));
+    REQUIRE(rows.back()[0] == Approx(3));
+    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), close(ref.stateAt(0)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(1)));
+    REQUIRE(getSelectionValues()[0] == Approx(3));
+  }
+
+  SECTION("simulateEx after stepping continues from the stepped state")
+  {
+    stepTo(2.0, 0.1);
+    simulateEx(0, 1, 11, false);
+    auto rows = matrixRows();
+    REQUIRE(rows.front()[0] == Approx(0));
+    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), close(ref.stateAt(2)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(3)));
+  }
+
+  SECTION("simulate with the settings continues and starts at the initial time")
+  {
+    simulateEx(0, 1, 11, false); // settles the settings to 0..1, 10 steps
+    reset();
+    simulate(false);
+    auto first = matrixRows();
+    simulate(false);
+    auto second = matrixRows();
+    REQUIRE(second.front()[0] == Approx(first.front()[0]));
+    REQUIRE_THAT((std::vector<double>{second.front()[1], second.front()[2]}),
+                 close(std::vector<double>{first.back()[1], first.back()[2]}));
+  }
+
+  SECTION("reset returns to the initial time and state after labelled runs")
+  {
+    oneStep(5.0, 0.1);
+    simulateEx(7, 8, 11, false);
+    reset();
+    REQUIRE_THAT(getSelectionValues(), Catch::Matchers::Approx(std::vector<double>{0, 3, 3}));
+    // a later simulateEx from 0 is the reference again
+    simulateEx(0, 1, 11, false);
+    auto rows = matrixRows();
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(1)));
+  }
+}
+
 TEST_CASE("Simulation matrix skips JSON columns", "[copasijs][matrix]")
 {
     Instance instance;

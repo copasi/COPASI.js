@@ -257,10 +257,22 @@ export default class COPASI {
     readonly modelInfo: ModelInfo;
     simulate(includeData?: boolean) : object;
     simulate2D() : number[][];
+    /**
+     * Simulates from startTime to endTime with numPoints points. Continues from
+     * the current state labelled as startTime and integrates endTime - startTime;
+     * never resets and never integrates up to startTime (call reset() first).
+     */
     simulateEx(startTime : number, endTime : number, numPoints : number, includeData?: boolean) : SimResult;
+    /** Like simulateEx, returning rows of values. */
     simulateEx2D(startTime : number, endTime : number, numPoints : number) : number[][];
     simulateYaml(yamlProcessingOptions : string|object, includeData?: boolean) : SimResult;
     simulateYaml2D(yamlProcessingOptions : string|object) : number[][];
+    /**
+     * Advances the model by one step: continues from the current state labelled
+     * as startTime and integrates stepSize; never resets (call reset() first).
+     * Returns startTime + stepSize, or NaN on error. Leaves the time course
+     * settings unchanged.
+     */
     oneStep(startTime: number, stepSize: number): number;
     get timeCourseSettings(): object;
     set timeCourseSettings(value: object | string);

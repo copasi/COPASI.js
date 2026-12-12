@@ -115,7 +115,7 @@ jobs:
       # Same script as locally: builds dist-node (BUILD_TYPE and
       # COPASIJS_ASSERTIONS come from the workflow env) and runs test_node.js.
       # Large models are skipped in CI. A failure stops the job before any
-      # artifact is uploaded, so a release is not published (ADR 0003 P1.4).
+      # artifact is uploaded, so a release is not published.
       env:
         COPASIJS_DEPENDENCY_DIR: ${{ github.workspace }}/em-dependencies
         COPASIJS_TEST_LARGE_MODELS: "0"

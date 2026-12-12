@@ -179,7 +179,7 @@ void stepTo(double end, double h)
     t = oneStep(t, h);
 }
 
-const auto close = [](const std::vector<double>& expected)
+const auto approxState = [](const std::vector<double>& expected)
 {
   return Catch::Matchers::Approx(expected).epsilon(1e-5);
 };
@@ -202,7 +202,7 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
       REQUIRE(next == Approx(t + 0.1));
       t = next;
       REQUIRE(getSelectionValues()[0] == Approx(t));
-      REQUIRE_THAT(currentState(), close(ref.stateAt(t)));
+      REQUIRE_THAT(currentState(), approxState(ref.stateAt(t)));
     }
   }
 
@@ -210,16 +210,16 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
   {
     REQUIRE(oneStep(1.0, 0.1) == Approx(1.1));
     REQUIRE(getSelectionValues()[0] == Approx(1.1));
-    REQUIRE_THAT(currentState(), close(ref.stateAt(0.1)));
+    REQUIRE_THAT(currentState(), approxState(ref.stateAt(0.1)));
   }
 
   SECTION("oneStep with an earlier start time continues without reset")
   {
     stepTo(2.0, 0.1);
-    REQUIRE_THAT(currentState(), close(ref.stateAt(2.0)));
+    REQUIRE_THAT(currentState(), approxState(ref.stateAt(2.0)));
     REQUIRE(oneStep(0, 0.1) == Approx(0.1));
     REQUIRE(getSelectionValues()[0] == Approx(0.1));
-    REQUIRE_THAT(currentState(), close(ref.stateAt(2.1)));
+    REQUIRE_THAT(currentState(), approxState(ref.stateAt(2.1)));
   }
 
   SECTION("repeated simulateEx continues from the end state")
@@ -230,8 +230,8 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
     REQUIRE(rows.size() == 11);
     REQUIRE(rows.front()[0] == Approx(0));
     REQUIRE(rows.back()[0] == Approx(1));
-    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), close(ref.stateAt(1)));
-    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(2)));
+    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), approxState(ref.stateAt(1)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), approxState(ref.stateAt(2)));
   }
 
   SECTION("simulateEx with a later start time labels the current state")
@@ -241,8 +241,8 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
     REQUIRE(rows.size() == 11);
     REQUIRE(rows.front()[0] == Approx(2));
     REQUIRE(rows.back()[0] == Approx(3));
-    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), close(ref.stateAt(0)));
-    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(1)));
+    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), approxState(ref.stateAt(0)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), approxState(ref.stateAt(1)));
     REQUIRE(getSelectionValues()[0] == Approx(3));
   }
 
@@ -252,8 +252,8 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
     simulateEx(0, 1, 11, false);
     auto rows = matrixRows();
     REQUIRE(rows.front()[0] == Approx(0));
-    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), close(ref.stateAt(2)));
-    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(3)));
+    REQUIRE_THAT((std::vector<double>{rows.front()[1], rows.front()[2]}), approxState(ref.stateAt(2)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), approxState(ref.stateAt(3)));
   }
 
   SECTION("simulate with the settings continues and starts at the initial time")
@@ -266,7 +266,7 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
     auto second = matrixRows();
     REQUIRE(second.front()[0] == Approx(first.front()[0]));
     REQUIRE_THAT((std::vector<double>{second.front()[1], second.front()[2]}),
-                 close(std::vector<double>{first.back()[1], first.back()[2]}));
+                 approxState(std::vector<double>{first.back()[1], first.back()[2]}));
   }
 
   SECTION("reset returns to the initial time and state after labelled runs")
@@ -278,7 +278,7 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
     // a later simulateEx from 0 is the reference again
     simulateEx(0, 1, 11, false);
     auto rows = matrixRows();
-    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), close(ref.stateAt(1)));
+    REQUIRE_THAT((std::vector<double>{rows.back()[1], rows.back()[2]}), approxState(ref.stateAt(1)));
   }
 }
 

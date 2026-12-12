@@ -6,7 +6,8 @@ if (!sourcePath || !destPath) {
     process.exit(1);
 }
 
-const source = fs.readFileSync(sourcePath, "utf8");
+// normalize line endings: a Windows checkout has CRLF
+const source = fs.readFileSync(sourcePath, "utf8").replace(/\r\n/g, "\n");
 const marker = "\n// if module is defined, export the COPASI class\n";
 const at = source.indexOf(marker);
 if (at < 0) {

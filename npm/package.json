@@ -1,21 +1,24 @@
 {
   "name": "@copasi/copasijs",
   "version": "0.0.0",
-  "description": "Browser build of COPASI.js for bundlers",
+  "description": "COPASI.js for bundlers and Node (ES module)",
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
     ".": {
       "types": "./index.d.ts",
+      "node": "./index.node.js",
       "import": "./index.js",
       "default": "./index.js"
     }
   },
   "files": [
     "index.js",
+    "index.node.js",
     "index.d.ts",
     "copasijs.js",
+    "copasijs.node.js",
     "copasijs.wasm",
     "copasi.js",
     "copasi.d.ts",
@@ -23,7 +26,8 @@
     "README.md"
   ],
   "sideEffects": [
-    "./copasijs.js"
+    "./copasijs.js",
+    "./copasijs.node.js"
   ],
   "engines": {
     "node": ">=18"

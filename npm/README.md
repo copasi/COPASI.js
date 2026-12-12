@@ -1,6 +1,6 @@
 # @copasi/copasijs
 
-Browser build of [COPASI.js](https://github.com/copasi/COPASI.js) for Vite, webpack, and Rollup.
+[COPASI.js](https://github.com/copasi/COPASI.js) as an ES module for Vite, webpack, Rollup, and Node.
 
 ```bash
 npm install @copasi/copasijs
@@ -21,7 +21,18 @@ import { createCpsModule, COPASI } from "@copasi/copasijs";
 
 `copasijs.wasm` is published next to the generated glue. The glue loads it with `new URL("copasijs.wasm", import.meta.url)`. Pass `locateFile` only when a bundler does not rewrite that URL.
 
-Script-tag pages and Node keep using the zip archives from the COPASI.js releases. This package is the web build for bundlers.
+The same import works in Node, for example in scripts or test runners (vitest, jest, `node --test`). Node resolves the package to a Node build of the glue, `copasijs.node.js`, which reads the same `copasijs.wasm` from disk; bundlers building for the browser keep using the web glue. The package is ESM only: use `import`, not `require`.
+
+```javascript
+import fs from "node:fs";
+import createCpsModule, { COPASI } from "@copasi/copasijs";
+
+const copasi = new COPASI(await createCpsModule());
+copasi.loadModel(fs.readFileSync("model.cps", "utf8"));
+const rows = copasi.simulateEx2D(0, 10, 11);
+```
+
+Script-tag pages keep using the zip archives from the COPASI.js releases.
 
 ## Requirements
 

@@ -7,6 +7,10 @@ const createApi = require('./copasijs.js');
 const COPASI = require('./copasi.js');
 
 const inputModelPath = process.argv[2];
+// Tests on large models (NF-kappaB, covid) take longer and are off in CI;
+// dev/em-test.sh turns them on. ADR 0003 P1.4.
+const LARGE_MODELS = process.env.COPASIJS_TEST_LARGE_MODELS === '1';
+const largeModelsOnly = LARGE_MODELS ? false : 'large model; set COPASIJS_TEST_LARGE_MODELS=1 to run';
 const himmelblauPath = path.resolve(__dirname, '../example_files/HimmelblauFunction.cps');
 const yeastPath = path.resolve(__dirname, '../example_files/YeastGlycolysis.gps');
 
@@ -404,3 +408,108 @@ test('returns a shared simulation matrix without JSON columns', async () => {
 
     instance.destroy();
 });
+
+// ADR 0003 P1.1: recompiling a model with many events (covid.cps has 360)
+// leaked ~450 MB per compile in COPASI's CMathContainer::relocate, so the 6th
+// model change exhausted the 2 GB heap and crashed.
+test('repeated model changes on a model with many events', { skip: largeModelsOnly }, async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/covid.cps'), 'utf8');
+    const loaded = instance.loadModel(data);
+    assert.equal(loaded.status, 'success');
+    const species = loaded.species[loaded.species.length - 1].name;
+
+    for (let i = 0; i < 8; i++) {
+        const updated = instance.applyModelChanges({ species: [{ name: species, initial_concentration: 1 + 0.1 * i }] });
+        assert.equal(updated.status, 'success', `model change ${i + 1}`);
+    }
+    instance.resetAll();
+    const result = instance.simulateEx(0, 10, 11);
+    assert.equal(result.status, 'success');
+
+    instance.destroy();
+});
+
+// ADR 0003 P1.4: repeated loads, simulations and value changes must neither
+// fail nor grow the heap. The small models run everywhere (CI included); the
+// large ones only with COPASIJS_TEST_LARGE_MODELS=1. covid leaked ~450 MB per
+// recompile before the COPASI relocate fix, far above the limit below.
+const REPEAT_ROUNDS = 4;
+const RSS_GROWTH_LIMIT_MB = 300;
+for (const [file, large] of [
+    ['brusselator.cps', false],
+    ['MAPK-HF96-layout.cps', false],
+    ['NF-kappaB.cps', true],
+    ['covid.cps', true],
+]) {
+    test(`repeated operations on ${file}`, { skip: large && largeModelsOnly }, async () => {
+        const Module = await getModule();
+        const instance = createInstance(Module);
+        const data = fs.readFileSync(path.resolve(__dirname, '../example_files', file), 'utf8');
+        let baseline = 0;
+
+        for (let round = 0; round < REPEAT_ROUNDS; round++) {
+            const at = `${file} round ${round + 1}`;
+            const info = instance.loadModel(data);
+            assert.equal(info.status, 'success', `${at}: loadModel`);
+            const species = info.species[info.species.length - 1].name;
+            const numSpecies = info.species.length;
+
+            const sim = instance.simulateEx(0, 100, 1001);
+            assert.equal(sim.status, 'success', `${at}: simulateEx`);
+            assert.equal(sim.columns.length, sim.titles.length, `${at}: simulateEx columns`);
+
+            const sim2d = instance.simulateEx2D(0, 100, 1001);
+            assert.ok(sim2d.length > 0 && sim2d[0].length > 0, `${at}: simulateEx2D`);
+
+            const meta = instance.simulateEx(0, 100, 1001, false);
+            assert.equal(meta.status, 'success', `${at}: simulateEx without data`);
+            const matrix = instance.simulationMatrix;
+            assert.equal(matrix.data.length, matrix.rows * matrix.cols, `${at}: simulationMatrix`);
+
+            for (let i = 0; i < 50; i++) {
+                assert.equal(instance.floatingSpeciesConcentrations.length > 0, true);
+                instance.reactionRates;
+            }
+
+            for (let i = 0; i < 50; i++) {
+                instance.setValue(species, 1 + i / 50);
+            }
+
+            const selection = instance.selectionList;
+            instance.selectionList = selection;
+            assert.deepEqual(instance.selectionList, selection, `${at}: selectionList round trip`);
+
+            for (let i = 0; i < 2; i++) {
+                const changed = instance.applyModelChanges({ species: [{ name: species, initial_concentration: 1 + i }] });
+                assert.equal(changed.status, 'success', `${at}: applyModelChanges ${i + 1}`);
+                assert.equal(changed.species.length, numSpecies, `${at}: applyModelChanges keeps species`);
+            }
+
+            instance.resetAll();
+            instance.reset();
+            let t = 0;
+            for (let i = 0; i < 20; i++) {
+                t = instance.oneStep(t, 0.1);
+                assert.ok(Number.isFinite(t), `${at}: oneStep ${i + 1}`);
+                instance.selectedValues;
+            }
+
+            if (round === 0) {
+                // covid's steady state takes too long for a test
+                if (file !== 'covid.cps') {
+                    instance.steadyState();
+                    instance.computeMca();
+                }
+                baseline = process.memoryUsage().rss;
+            }
+        }
+
+        const growth = (process.memoryUsage().rss - baseline) / 1048576;
+        assert.ok(growth < RSS_GROWTH_LIMIT_MB,
+            `${file}: RSS grew ${growth.toFixed(0)} MB after the first round (limit ${RSS_GROWTH_LIMIT_MB} MB)`);
+
+        instance.destroy();
+    });
+}

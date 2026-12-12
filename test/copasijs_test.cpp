@@ -282,6 +282,72 @@ TEST_CASE("oneStep and simulateEx follow the agreed simulation API time semantic
   }
 }
 
+// setValue reuses the update sequence of a value until the model is
+// recompiled. A structural change must be picked up: here a parameter starts
+// to drive (and later stops driving) a species' initial concentration.
+TEST_CASE("setValue follows structural model changes", "[copasijs][setValue][structure]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  REQUIRE(!loadFromFile(getTestFile("../example_files/brusselator.cps")).empty());
+
+  auto initialConcentration = [](const std::string& species)
+  {
+    auto info = buildModelInfo();
+    for (auto& s : info["species"])
+      if (s["name"] == species)
+        return s["initial_concentration"].get<double>();
+    return std::numeric_limits<double>::quiet_NaN();
+  };
+  auto apply = [](const ordered_json& patch)
+  {
+    auto result = ordered_json::parse(applyModelChanges(patch.dump()));
+    CAPTURE(patch.dump(), result.dump());
+    REQUIRE(result["status"] == "success");
+  };
+
+  apply({{"global_parameters", {{{"op", "create"}, {"name", "kc"}, {"initial_value", 2}}}}});
+  setValue("kc", 3); // the sequence of kc has no dependents yet
+  REQUIRE(getValue("kc") == Approx(3));
+  setValue("Y", 1.5);
+  REQUIRE(initialConcentration("Y") == Approx(1.5));
+
+  // Y's initial concentration now depends on kc
+  apply({{"species", {{{"name", "Y"}, {"initial_expression", "{Values[kc]} * 2"}}}}});
+  for (double kc : {5.0, 7.0, 5.0})
+  {
+    setValue("kc", kc);
+    CAPTURE(kc);
+    REQUIRE(initialConcentration("Y") == Approx(2 * kc));
+  }
+
+  // and no longer
+  apply({{"species", {{{"name", "Y"}, {"initial_expression", ""}}}}});
+  setValue("kc", 11);
+  setValue("Y", 4);
+  REQUIRE(initialConcentration("Y") == Approx(4));
+  setValue("kc", 13);
+  REQUIRE(initialConcentration("Y") == Approx(4));
+
+  // removing a species and setting the others
+  apply({{"species", {{{"op", "delete"}, {"name", "Y"}}}}});
+  setValue("X", 2.5);
+  REQUIRE(initialConcentration("X") == Approx(2.5));
+
+  // another model, then the first one again
+  REQUIRE(!loadFromFile(getTestFile("../example_files/MAPK-HF96-layout.cps")).empty());
+  auto mapkInfo = buildModelInfo();
+  auto mapkSpecies = mapkInfo["species"].back()["name"].get<std::string>();
+  setValue(mapkSpecies, 0.25);
+  REQUIRE(initialConcentration(mapkSpecies) == Approx(0.25));
+
+  REQUIRE(!loadFromFile(getTestFile("../example_files/brusselator.cps")).empty());
+  setValue("X", 1.25);
+  REQUIRE(initialConcentration("X") == Approx(1.25));
+  setValue("Y", 0.75);
+  REQUIRE(initialConcentration("Y") == Approx(0.75));
+}
+
 TEST_CASE("Simulation matrix skips JSON columns", "[copasijs][matrix]")
 {
     Instance instance;

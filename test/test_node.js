@@ -595,3 +595,47 @@ test('oneStep and simulateEx follow the agreed simulation API time semantics', a
 
     instance.destroy();
 });
+
+// setValue reuses the update sequence of a value until the model is
+// recompiled. A structural change must be picked up: here a parameter starts
+// to drive (and later stops driving) a species' initial concentration.
+test('setValue follows structural model changes', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    const initial = (name) => instance.modelInfo.species.find((s) => s.name === name).initial_concentration;
+    const apply = (patch) => {
+        const result = instance.applyModelChanges(patch);
+        assert.equal(result.status, 'success', JSON.stringify(result));
+    };
+    const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) < 1e-9, `${what}: ${actual} != ${expected}`);
+
+    apply({ global_parameters: [{ op: 'create', name: 'kc', initial_value: 2 }] });
+    instance.setValue('kc', 3);
+    instance.setValue('Y', 1.5);
+    near(initial('Y'), 1.5, 'Y before the assignment');
+
+    apply({ species: [{ name: 'Y', initial_expression: '{Values[kc]} * 2' }] });
+    for (const kc of [5, 7, 5]) {
+        instance.setValue('kc', kc);
+        near(initial('Y'), 2 * kc, `Y with kc = ${kc}`);
+    }
+
+    apply({ species: [{ name: 'Y', initial_expression: '' }] });
+    instance.setValue('kc', 11);
+    instance.setValue('Y', 4);
+    instance.setValue('kc', 13);
+    near(initial('Y'), 4, 'Y after removing the assignment');
+
+    apply({ species: [{ op: 'delete', name: 'Y' }] });
+    instance.setValue('X', 2.5);
+    near(initial('X'), 2.5, 'X after deleting Y');
+
+    assert.equal(instance.loadModel(data).status, 'success');
+    instance.setValue('Y', 0.75);
+    near(initial('Y'), 0.75, 'Y after reloading');
+
+    instance.destroy();
+});

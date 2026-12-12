@@ -480,6 +480,62 @@ int initCps()
   return 0;
 }
 
+// Building the update sequence for a changed initial value is most of the cost
+// of setValue, but the sequence depends only on the compiled model. Keep one per
+// set of changed objects until the model is recompiled or replaced.
+namespace
+{
+struct InitialSequenceCache
+{
+  const CMathContainer* pContainer = nullptr;
+  std::chrono::steady_clock::time_point compileTime;
+  std::map<std::vector<const CDataObject*>, std::unique_ptr<CCore::CUpdateSequence>> sequences;
+};
+
+InitialSequenceCache sInitialSequences;
+
+void clearInitialSequences()
+{
+  sInitialSequences.sequences.clear();
+  sInitialSequences.pContainer = nullptr;
+}
+
+// Does what CModel::updateInitialValues does, with the sequence from the cache.
+void updateInitialValuesCached(CModel* model, std::set<const CDataObject*>& changedObjects, bool refreshParameterSet)
+{
+  model->compileIfNecessary(nullptr);
+
+  auto& container = model->getMathContainer();
+  auto& cache = sInitialSequences;
+  if (cache.pContainer != &container || cache.compileTime != container.getCompileTime())
+  {
+    cache.sequences.clear();
+    cache.pContainer = &container;
+    cache.compileTime = container.getCompileTime();
+  }
+
+  auto& pSequence = cache.sequences[std::vector<const CDataObject*>(changedObjects.begin(), changedObjects.end())];
+  if (!pSequence)
+  {
+    pSequence = std::make_unique<CCore::CUpdateSequence>(&container);
+    model->buildInitialRefreshSequence(*pSequence, changedObjects);
+  }
+
+  container.fetchInitialState();
+  container.applyUpdateSequence(*pSequence);
+  container.pushInitialState();
+
+  if (refreshParameterSet)
+    model->refreshActiveParameterSet();
+}
+
+void updateInitialValuesCached(CModel* model, const CDataObject* changedObject, bool refreshParameterSet = true)
+{
+  std::set<const CDataObject*> changedObjects = { changedObject };
+  updateInitialValuesCached(model, changedObjects, refreshParameterSet);
+}
+}
+
 void destroyAPI()
 {
   clearLists();
@@ -493,6 +549,7 @@ void destroyAPI()
 
 void clearLists()
 {
+  clearInitialSequences();
   mFloatingSpecies.clear();
   mFloatingSpeciesIdMap.clear();
   mFloatingSpeciesOrder.clear();
@@ -717,11 +774,14 @@ bool setModelElement(std::map<std::string, CModelElement>& map, std::map<std::st
   CMetab* pMetab = dynamic_cast<CMetab*>(el->pObj);
   if (pMetab)
   {
-    model->updateInitialValues(pMetab->getInitialConcentrationReference(), false);
+    // The update before the change was needed in the past: without it the new
+    // value was not reliably applied. That could not be reproduced with the
+    // current COPASI, but it is kept as a cheap safeguard (the sequence is cached).
+    updateInitialValuesCached(model, pMetab->getInitialConcentrationReference(), false);
 
     pMetab->setConcentration(value);
     pMetab->setInitialConcentration(value);
-    model->updateInitialValues(pMetab->getInitialConcentrationReference(), false);
+    updateInitialValuesCached(model, pMetab->getInitialConcentrationReference(), false);
 
     return true;
   }
@@ -733,7 +793,7 @@ bool setModelElement(std::map<std::string, CModelElement>& map, std::map<std::st
     pEntity->setInitialValue(value);
     std::set<const CDataObject*> changes = { pEntity->getInitialValueReference(), pEntity->getValueReference() };
 
-    model->updateInitialValues(changes, true);
+    updateInitialValuesCached(model, changes, true);
     return true;
   }
 
@@ -759,9 +819,9 @@ static bool setInitialConcentrationByDisplayName(const std::string& name, double
   if (pMetab == nullptr)
     return false;
 
-  model->updateInitialValues(obj, false);
+  updateInitialValuesCached(model, obj, false);
   pMetab->setInitialConcentration(value);
-  model->updateInitialValues(obj, false);
+  updateInitialValuesCached(model, obj, false);
 
   auto* pParam = dynamic_cast<CModelParameterSpecies*>(pGroup->getModelParameter(pMetab->getCN()));
   if (pParam)
@@ -848,7 +908,7 @@ void setValueByName(const std::string& key, double dValue)
     obj = pEntity->getInitialValueReference();
   }
 
-  model->updateInitialValues(obj);
+  updateInitialValuesCached(model, obj);
   if (pMetab)
   {
     pMetab->setInitialConcentration(dValue);
@@ -863,7 +923,7 @@ void setValueByName(const std::string& key, double dValue)
     if (pReaction)
       pReaction->setParameterValue(pParam->getObjectName(), dValue);
   }
-  model->updateInitialValues(obj);
+  updateInitialValuesCached(model, obj);
 }
 
 CDataObject* resolveSpecificMcaObject(const std::string& item, const std::string& abbrev, const std::string& arrayName, bool surroundArg1, bool surroundArg2)
@@ -2205,6 +2265,10 @@ static std::string validateReactionCreates(const ModelChangeLists& reactions)
 
 std::string applyModelChanges(const std::string& json)
 {
+  // a change can alter dependencies without COPASI asking for a recompile
+  // (e.g. a function body), so never reuse an update sequence across it
+  clearInitialSequences();
+
   ordered_json patch;
   try
   {

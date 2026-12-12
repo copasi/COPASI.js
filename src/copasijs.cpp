@@ -1122,31 +1122,34 @@ void setSelectionList(const std::vector<std::string>& selectionList)
     }
 
     // we still havent found it ... lets try
-    // to resolve it using display names
+    // to resolve it using display names. If that fails, go on: the entry may
+    // be an MCA name (below), or is removed from the selection at the end, so
+    // that names, values and recorded columns stay aligned.
     auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(item));
-    if (obj == NULL)
-      continue;
-    bool isReference = obj->getObjectType() == "Reference";
-    if (isReference)
+    if (obj != NULL)
     {
-      mSelectedValues.push_back(reinterpret_cast<const double*>(obj->getValuePointer()));
-      mpDataHandler->addDuringName(obj->getCN());
-      continue;
-    }
-    CMetab* pMetab = dynamic_cast<CMetab*>(obj);
-    if (pMetab)
-    {
-      mSelectedValues.push_back(&pMetab->getConcentration());
-      mpDataHandler->addDuringName(pMetab->getConcentrationReference()->getCN());
-      continue;
-    }
+      bool isReference = obj->getObjectType() == "Reference";
+      if (isReference)
+      {
+        mSelectedValues.push_back(reinterpret_cast<const double*>(obj->getValuePointer()));
+        mpDataHandler->addDuringName(obj->getCN());
+        continue;
+      }
+      CMetab* pMetab = dynamic_cast<CMetab*>(obj);
+      if (pMetab)
+      {
+        mSelectedValues.push_back(&pMetab->getConcentration());
+        mpDataHandler->addDuringName(pMetab->getConcentrationReference()->getCN());
+        continue;
+      }
 
-    CModelEntity* pEntity = dynamic_cast<CModelEntity*>(obj);
-    if (pEntity)
-    {
-      mSelectedValues.push_back(&pEntity->getValue());
-      mpDataHandler->addDuringName(pEntity->getValueReference()->getCN());
-      continue;
+      CModelEntity* pEntity = dynamic_cast<CModelEntity*>(obj);
+      if (pEntity)
+      {
+        mSelectedValues.push_back(&pEntity->getValue());
+        mpDataHandler->addDuringName(pEntity->getValueReference()->getCN());
+        continue;
+      }
     }
 
     // elasticieties or control coefficients could also be in here with the

@@ -409,6 +409,51 @@ test('returns a shared simulation matrix without JSON columns', async () => {
     instance.destroy();
 });
 
+test('2D simulation results match the nested vector results', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    // the conversion used before: nested WASM vectors, element by element
+    const nested = () => instance._vector2dToArray(Module.getSimulationResults2D());
+    const check = (result, label) => {
+        const expected = nested();
+        assert.ok(expected.length > 0, `${label}: has rows`);
+        assert.deepEqual(result, expected, label);
+    };
+
+    // an unknown name is dropped from the selection, so it adds no column
+    for (const selection of [null, ['Time', '[X]', '[Y]'], ['Time', '[X]', 'nonsense', '[Y]']]) {
+        const custom = selection !== null;
+        if (custom)
+            instance.selectionList = selection;
+        const kind = custom ? `selection ${selection.join(',')}` : 'default selection';
+        if (custom)
+            assert.deepEqual(instance.selectionList, ['Time', '[X]', '[Y]'], `${kind}: unknown names dropped`);
+
+        instance.reset();
+        const sim = instance.simulate2D();
+        check(sim, `simulate2D, ${kind}`);
+        if (custom)
+            assert.equal(sim[0].length, 3, 'custom selection has 3 columns');
+
+        instance.reset();
+        check(instance.simulateEx2D(0, 10, 101), `simulateEx2D, ${kind}`);
+        check(instance.simulateYaml2D({ problem: { Duration: 5, StepNumber: 50 } }),
+            `simulateYaml2D, ${kind}`);
+
+        // the result is a copy: later runs do not change it
+        instance.reset();
+        const kept = instance.simulateEx2D(0, 10, 11);
+        const copy = kept.map(row => row.slice());
+        instance.simulateEx2D(0, 100, 2001);
+        assert.deepEqual(kept, copy, `result independent of later runs, ${kind}`);
+    }
+
+    instance.destroy();
+});
+
 // Recompiling a model with many events (covid.cps has 360)
 // leaked ~450 MB per compile in COPASI's CMathContainer::relocate, so the 6th
 // model change exhausted the 2 GB heap and crashed.

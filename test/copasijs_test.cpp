@@ -1765,6 +1765,46 @@ TEST_CASE("Test Selection List", "[copasijs][selectionlist]")
     REQUIRE(resetSelectionList.size() == selectionList.size());
 }
 
+TEST_CASE("Unresolved selection entries are dropped", "[copasijs][selectionlist]")
+{
+    using nlohmann::ordered_json;
+    Instance instance;
+    REQUIRE(!loadFromFile(getTestFile("../example_files/brusselator.cps")).empty());
+
+    // an unknown name between known ones, and an MCA name (resolved last)
+    setSelectionList({ "Time", "[X]", "nonsense", "[Y]", "EE(R1,X)" });
+    const std::vector<std::string> expected = { "Time", "[X]", "[Y]", "EE(R1,X)" };
+    REQUIRE_THAT(getSelectionList(), Catch::Matchers::Equals(expected));
+    REQUIRE(getSelectionValues().size() == expected.size());
+
+    // titles, JSON columns, 2D rows and the matrix line up
+    auto result = ordered_json::parse(simulateEx(0, 10, 11, true));
+    REQUIRE(result["titles"].size() == expected.size());
+    REQUIRE(result["columns"].size() == expected.size());
+    auto rows = getSimulationResults2D();
+    REQUIRE(rows.size() == 11);
+    REQUIRE(rows[0].size() == expected.size());
+    REQUIRE(getSimulationMatrixCols() == expected.size());
+    for (size_t row = 0; row < rows.size(); ++row)
+        for (size_t col = 0; col < 3; ++col)
+        {
+            CAPTURE(row, col);
+            REQUIRE(result["columns"][col][row].get<double>() == rows[row][col]);
+            REQUIRE(getSimulationMatrixData()[row * expected.size() + col] == rows[row][col]);
+        }
+
+    // the [Y] column holds Y, not a shifted column
+    REQUIRE(result["titles"][2] == "[Y]");
+    reset();
+    setSelectionList({ "Time", "[Y]" });
+    auto onlyY = ordered_json::parse(simulateEx(0, 10, 11, true));
+    REQUIRE(onlyY["columns"][1] == result["columns"][2]);
+
+    // only unknown names: an empty selection
+    setSelectionList({ "nonsense", "also not there" });
+    REQUIRE(getSelectionList().empty());
+}
+
 int main(int argc, char *argv[])
 {
   CRootContainer::init(0, NULL);

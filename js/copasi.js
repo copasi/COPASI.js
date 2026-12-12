@@ -208,7 +208,7 @@ class COPASI {
      */
     simulate2D() {
         this.Module.simulate();
-        return this._vector2dToArray(this.Module.getSimulationResults2D());
+        return this._simulationMatrixToArray();
     }
 
     /**
@@ -246,7 +246,7 @@ class COPASI {
      */
     simulateEx2D(startTime, endTime, numPoints) {
         this.Module.simulateEx(startTime, endTime, numPoints);
-        return this._vector2dToArray(this.Module.getSimulationResults2D());
+        return this._simulationMatrixToArray();
     }
 
     /**
@@ -297,7 +297,7 @@ class COPASI {
             yamlProcessingOptions = JSON.stringify(yamlProcessingOptions);
         }
         this.Module.simulateYaml(yamlProcessingOptions);
-        return this._vector2dToArray(this.Module.getSimulationResults2D());
+        return this._simulationMatrixToArray();
     }
 
     /**
@@ -358,6 +358,30 @@ class COPASI {
         } finally {
             v.delete();
         }
+    }
+
+    /**
+     * Copies the last simulation into a JavaScript 2D array (one row per
+     * time point), reading the flat simulation matrix in one pass. This is
+     * much cheaper than converting a nested WASM vector element by element.
+     * @private
+     * @returns {number[][]} the simulation results
+     */
+    _simulationMatrixToArray() {
+        const m = this.Module.getSimulationMatrix();
+        const data = m.data;
+        const cols = m.cols;
+        const result = new Array(m.rows);
+        // copy everything before anything else runs: the data aliases WASM
+        // memory. A plain loop is ~15x faster than Array.from per row.
+        for (let i = 0; i < m.rows; i++) {
+            const row = new Array(cols);
+            for (let j = 0; j < cols; j++) {
+                row[j] = data[i * cols + j];
+            }
+            result[i] = row;
+        }
+        return result;
     }
 
     /**
@@ -617,7 +641,8 @@ class COPASI {
      * Returns the selection list.
      *
      * The selection list controls what will be in the output of the 
-     * simulation calls. 
+     * simulation calls. Entries that cannot be resolved are dropped when the
+     * list is set, so reading it back returns only the recorded columns.
      * @type {string[]}
      */
     get selectionList() {

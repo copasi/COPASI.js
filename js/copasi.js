@@ -106,6 +106,12 @@ class COPASI {
     /**
      * Sets the value of a model element by name or SBML id.
      *
+     * With a name or SBML id (e.g. `S1`) the current value is set, and the
+     * next run starts from it; {@link COPASI#reset} undoes it for species
+     * and other values that change during a run, {@link COPASI#resetAll} for
+     * constants such as parameters. With an initial value (e.g. `[S1]_0`)
+     * the initial condition is set, which `reset` keeps and `resetAll` undoes.
+     *
      * @param {string} nameOrId the symbol to set (name or SBML id)
      * @param {number} value the value to set
      */
@@ -114,10 +120,12 @@ class COPASI {
     }
 
     /**
-     * Resets the model to the state after loading.
+     * Resets the model completely.
      *
-     * Unlike {@link COPASI#reset}, this restores the full initial state
-     * captured when the model was loaded.
+     * Like {@link COPASI#reset}, and constants such as parameters go back
+     * too: the model returns to its state after loading or after the last
+     * {@link COPASI#applyModelChanges}, undoing all
+     * {@link COPASI#setValue} changes since.
      */
     resetAll() {
         this.Module.resetAll();
@@ -301,13 +309,15 @@ class COPASI {
     }
 
     /**
-     * resets the model
-     * 
-     * after loading the model, its state was saved as parameterset, 
-     * calling reset will apply that parameter set.
+     * Resets the transient state.
+     *
+     * Species, compartments and global quantities that change during a run
+     * go back to their initial values: as loaded or last set by
+     * {@link COPASI#applyModelChanges}, or by {@link COPASI#setValue} on an
+     * initial value (e.g. `[S1]_0`). Constants such as parameters keep their
+     * current values; use {@link COPASI#resetAll} to reset them too.
      */
     reset() {
-        // Add code here to reset the simulator
         this.Module.reset();
     }
 
@@ -617,6 +627,11 @@ class COPASI {
      * Each element may include `op: "update"` (default), `"create"`, or
      * `"delete"`. Rename with `new_name` / `new_id`. Create requires `name`
      * (plus `compartment` for species and `scheme` for reactions).
+     *
+     * The changes define the model anew: values the patch sets become what
+     * {@link COPASI#reset} and {@link COPASI#resetAll} return to; other
+     * values keep their reset values. The current state is kept, so the next
+     * run continues from it, starting from any value the patch changed.
      *
      * @param {object|string} changes sparse model-change document
      * @returns {object} updated model info (`status` / `messages` plus snapshot)

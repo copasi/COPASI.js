@@ -334,6 +334,51 @@ test('validation data for LM-test1-validation example', async () => {
     instance.destroy();
 });
 
+test('reset and resetAll after applyModelChanges', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+
+    // a model built in code: reset returns to the created initial values
+    instance.newModel();
+    const built = instance.applyModelChanges({
+        compartments: [{ op: 'create', name: 'cell', size: 1 }],
+        species: [
+            { op: 'create', name: 'X0', compartment: 'cell', initial_concentration: 10, type: 'fixed' },
+            { op: 'create', name: 'S1', compartment: 'cell', initial_concentration: 0 },
+        ],
+        reactions: [
+            { op: 'create', name: 'v1', scheme: 'X0 = S1', local_parameters: [{ name: 'k1', value: 1 }, { name: 'k2', value: 0.5 }] },
+        ],
+    });
+    assert.equal(built.status, 'success');
+    assert.ok(instance.simulateEx2D(0, 10, 2)[1][1] > 1);
+    instance.reset();
+    assert.equal(instance.simulateEx2D(0, 10, 2)[0][1], 0);
+
+    // a local parameter keeps a setValue through a run and reset, not resetAll
+    instance.setValue('(v1).k1', 2);
+    instance.simulateEx2D(0, 10, 2);
+    assert.equal(instance.getValue('(v1).k1'), 2);
+    instance.reset();
+    assert.equal(instance.getValue('(v1).k1'), 2);
+    instance.resetAll();
+    assert.equal(instance.getValue('(v1).k1'), 1);
+
+    // a loaded model: a changed initial value is the new reference, also after a run
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+    instance.simulateEx2D(0, 5, 2);
+    assert.equal(instance.applyModelChanges({ species: [{ name: 'X', initial_concentration: 1 }] }).status, 'success');
+    assert.equal(instance.simulateEx2D(0, 5, 2)[0][1], 1);
+    instance.reset();
+    assert.equal(instance.getValue('X'), 1);
+    instance.simulateEx2D(0, 5, 2);
+    instance.resetAll();
+    assert.equal(instance.getValue('X'), 1);
+
+    instance.destroy();
+});
+
 test('loads YeastGlycolysis model', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

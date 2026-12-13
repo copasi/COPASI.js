@@ -1965,6 +1965,156 @@ TEST_CASE("Validation experiments", "[copasijs][parameter_estimation][validation
   }
 }
 
+TEST_CASE("reset and resetAll after setValue and model changes", "[copasijs][reset]")
+{
+  // reset(): transient values (species and other values that change during a
+  // run) back to the initial state; resetAll(): constants too. Both return to
+  // the model as loaded or as last changed with applyModelChanges.
+  using nlohmann::ordered_json;
+  Instance instance;
+  REQUIRE(!loadFromFile(getTestFile("../example_files/brusselator.cps")).empty());
+  const double x0 = getValue("X");
+  const std::string k = "(R1).k1";
+  const double k0 = getValue(k);
+  REQUIRE(k0 == Approx(1));
+
+  auto apply = [](const ordered_json& patch)
+  {
+    auto result = ordered_json::parse(applyModelChanges(patch.dump()));
+    CAPTURE(patch.dump(), result.dump());
+    REQUIRE(result["status"] == "success");
+  };
+  // the value of X at the start of the next run (selection: Time, X, Y)
+  auto nextRunStartsAt = []
+  {
+    simulateEx(0, 1, 2, false);
+    return matrixRows().front()[1];
+  };
+  auto run = [] { simulateEx(0, 5, 2, false); };
+
+  SECTION("a run, then reset")
+  {
+    run();
+    REQUIRE(getValue("X") != Approx(x0));
+    reset();
+    REQUIRE(getValue("X") == Approx(x0));
+  }
+
+  SECTION("setValue on a species is transient")
+  {
+    setValue("X", 1);
+    REQUIRE(nextRunStartsAt() == Approx(1));
+    run();
+    reset();
+    REQUIRE(getValue("X") == Approx(x0));
+    run();
+    resetAll();
+    REQUIRE(getValue("X") == Approx(x0));
+  }
+
+  SECTION("setValue on an initial condition is kept by reset, undone by resetAll")
+  {
+    setValue("[X]_0", 1);
+    run();
+    reset();
+    REQUIRE(getValue("X") == Approx(1));
+    run();
+    resetAll();
+    REQUIRE(getValue("X") == Approx(x0));
+  }
+
+  SECTION("setValue on a local parameter survives a run and reset, not resetAll")
+  {
+    setValue(k, 9);
+    run();
+    REQUIRE(getValue(k) == Approx(9));
+    reset();
+    REQUIRE(getValue(k) == Approx(9));
+    resetAll();
+    REQUIRE(getValue(k) == Approx(k0));
+  }
+
+  SECTION("applyModelChanges sets the initial values for reset and resetAll")
+  {
+    run();
+    apply({{"species", {{{"name", "X"}, {"initial_concentration", 1}}}}});
+    REQUIRE(nextRunStartsAt() == Approx(1));
+    run();
+    reset();
+    REQUIRE(getValue("X") == Approx(1));
+    run();
+    resetAll();
+    REQUIRE(getValue("X") == Approx(1));
+  }
+
+  SECTION("applyModelChanges on a local parameter")
+  {
+    apply({{"reactions", {{{"name", "R1"}, {"local_parameters", {{{"name", "k1"}, {"value", 5}}}}}}}});
+    run();
+    REQUIRE(getValue(k) == Approx(5));
+    setValue(k, 9);
+    resetAll();
+    REQUIRE(getValue(k) == Approx(5));
+  }
+
+  SECTION("an unrelated applyModelChanges does not keep setValue changes or a run's end state")
+  {
+    setValue(k, 9);
+    run();
+    const double end = getValue("X");
+    apply({{"global_parameters", {{{"op", "create"}, {"name", "unrelated"}, {"initial_value", 2}}}}});
+    // the next run continues from the current state
+    REQUIRE(nextRunStartsAt() == Approx(end).epsilon(1e-6));
+    reset();
+    REQUIRE(getValue("X") == Approx(x0));
+    REQUIRE(getValue(k) == Approx(9));
+    resetAll();
+    REQUIRE(getValue(k) == Approx(k0));
+    REQUIRE(getValue("unrelated") == Approx(2));
+  }
+
+  SECTION("created, renamed and deleted elements")
+  {
+    run();
+    apply({
+      {"species", {
+        {{"op", "create"}, {"name", "Z"}, {"compartment", "compartment"}, {"initial_concentration", 7}},
+        {{"name", "X"}, {"new_name", "X2"}},
+        {{"op", "delete"}, {"name", "E"}}}},
+      {"reactions", {{{"op", "create"}, {"name", "Zdecay"}, {"scheme", "Z ->"},
+                      {"local_parameters", {{{"name", "k1"}, {"value", 1}}}}}}}});
+    run();
+    REQUIRE(getValue("Z") != Approx(7));
+    reset();
+    REQUIRE(getValue("Z") == Approx(7));
+    REQUIRE(getValue("X2") == Approx(x0));
+    run();
+    resetAll();
+    REQUIRE(getValue("Z") == Approx(7));
+    REQUIRE(getValue("X2") == Approx(x0));
+  }
+
+  SECTION("a model built with newModel and applyModelChanges")
+  {
+    REQUIRE(ordered_json::parse(newModel())["status"] == "success");
+    apply({
+      {"compartments", {{{"op", "create"}, {"name", "cell"}, {"size", 1}}}},
+      {"species", {
+        {{"op", "create"}, {"name", "X0"}, {"compartment", "cell"}, {"initial_concentration", 10}, {"type", "fixed"}},
+        {{"op", "create"}, {"name", "S1"}, {"compartment", "cell"}, {"initial_concentration", 0}}}},
+      {"reactions", {{{"op", "create"}, {"name", "v1"}, {"scheme", "X0 = S1"},
+                      {"local_parameters", {{{"name", "k1"}, {"value", 1}}, {{"name", "k2"}, {"value", 0.5}}}}}}}});
+    run();
+    REQUIRE(getValue("S1") > 1);
+    reset();
+    REQUIRE(getValue("S1") == Approx(0));
+    run();
+    resetAll();
+    REQUIRE(getValue("S1") == Approx(0));
+  }
+}
+
+
 #ifdef _MSC_VER
 #include <crtdbg.h>
 #include <cstdio>

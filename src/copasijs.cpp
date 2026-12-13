@@ -75,6 +75,8 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <cctype>
 #include <type_traits>
 #include <set>
+#include <map>
+#include <optional>
 
 #ifdef __cplusplus
 #define EXTERN extern "C"
@@ -222,6 +224,147 @@ static CModelParameterSet* getNamedParameterSet(CModel* pModel, const std::strin
   if (idx == C_INVALID_INDEX)
     return nullptr;
   return &sets[idx];
+}
+
+void _removeFixedElementsFromSet(CModelParameterGroup* group);
+
+// Snapshots for reset() and resetAll(). A run writes its end state into the
+// model's initial values (that is how the next run continues), so the model
+// cannot say what to reset to; two parameter sets keep it:
+// - "_initial_state": all values, for resetAll();
+// - "_initial_state_variables_only": without fixed elements (constants and
+//   local parameters), for reset().
+// They are taken when a model is loaded or created, and rebased by
+// applyModelChanges, which defines the model anew.
+static const char* const kResetAllSnapshot = "_initial_state";
+static const char* const kResetSnapshot = "_initial_state_variables_only";
+
+// Replaces the named set with one holding the model's initial values.
+static CModelParameterSet* newSnapshotFromModel(CModel* pModel, const std::string& name)
+{
+  auto& sets = pModel->getModelParameterSets();
+  if (sets.getIndex(name) != C_INVALID_INDEX)
+    sets.remove(name);
+  auto* set = new CModelParameterSet(name);
+  sets.add(set, true);
+  set->createFromModel();
+  return set;
+}
+
+// Calls fn(entry, reaction) for each value of a snapshot; reaction is the
+// owning reaction for local parameters, otherwise null.
+template <typename Fn>
+static void forEachSnapshotValue(CModelParameterGroup& group, const CDataObject* pReaction, Fn&& fn)
+{
+  for (auto it = group.begin(); it != group.end(); ++it)
+  {
+    auto* p = *it;
+    if (p == nullptr)
+      continue;
+    if (auto* pGroup = dynamic_cast<CModelParameterGroup*>(p))
+    {
+      forEachSnapshotValue(*pGroup,
+        pGroup->getType() == CModelParameter::Type::Reaction ? pGroup->getObject() : pReaction, fn);
+      continue;
+    }
+    fn(*p, pReaction);
+  }
+}
+
+// Values are compared and copied as stored (particle numbers for species):
+// the reset snapshot has no fixed compartments to convert concentrations
+// with, and reset() applies particle numbers.
+static constexpr CCore::Framework kSnapshotFramework = CCore::Framework::ParticleNumbers;
+
+using SnapshotValues = std::map<const CDataObject*, double>;
+
+static SnapshotValues snapshotValues(CModelParameterSet& set)
+{
+  SnapshotValues values;
+  set.compile();
+  forEachSnapshotValue(set, nullptr, [&](CModelParameter& p, const CDataObject*)
+    {
+      if (p.getObject() != nullptr)
+        values[p.getObject()] = p.getValue(kSnapshotFramework);
+    });
+  return values;
+}
+
+// What applyModelChanges needs to rebase the snapshots, taken before the
+// patch changes anything. Objects are matched by address, so renamed elements
+// keep their values; elements the patch creates are recorded, so that an
+// address reused after a delete is not mistaken for the old element.
+struct ResetReference
+{
+  SnapshotValues model;     // the model's initial values before the patch
+  SnapshotValues resetAll;  // the snapshots before the patch
+  SnapshotValues reset;
+  std::set<const CDataObject*> created;
+};
+
+static ResetReference captureResetReference(CModel* pModel)
+{
+  ResetReference reference;
+  CModelParameterSet current("_current", pModel);
+  current.createFromModel();
+  reference.model = snapshotValues(current);
+  if (auto* set = getNamedParameterSet(pModel, kResetAllSnapshot))
+    reference.resetAll = snapshotValues(*set);
+  if (auto* set = getNamedParameterSet(pModel, kResetSnapshot))
+    reference.reset = snapshotValues(*set);
+  return reference;
+}
+
+static bool sameSnapshotValue(double a, double b)
+{
+  return a == b || std::fabs(a - b) <= 1e-12 * std::max(std::fabs(a), std::fabs(b));
+}
+
+// A new snapshot of the model after a patch. Values the patch set (new
+// elements, changed values) are taken from the model. Other values keep their
+// reference: transient values (species, compartments and global quantities
+// that change during a run) the initial condition from the reset snapshot,
+// not a run's end state held in the model; constants the resetAll snapshot,
+// so resetAll() still undoes setValue() changes made before the patch.
+static CModelParameterSet* rebasedSnapshot(CModel* pModel, const std::string& name, const ResetReference& reference)
+{
+  auto* set = newSnapshotFromModel(pModel, name);
+  forEachSnapshotValue(*set, nullptr, [&](CModelParameter& p, const CDataObject* pReaction)
+    {
+      const CDataObject* pObject = p.getObject();
+      if (pObject == nullptr)
+        return;
+      auto before = reference.model.find(pObject);
+      if (before == reference.model.end() || reference.created.count(pObject) != 0
+          || (pReaction != nullptr && reference.created.count(pReaction) != 0))
+        return;  // created by the patch
+      if (!sameSnapshotValue(before->second, p.getValue(kSnapshotFramework)))
+        return;  // changed by the patch
+      // reaction parameters mapped to a global quantity follow it
+      if (p.getType() == CModelParameter::Type::ReactionParameter
+          && p.getSimulationType() != CModelEntity::Status::FIXED)
+        return;
+
+      const bool transient = p.getSimulationType() != CModelEntity::Status::FIXED;
+      for (const auto* source : { transient ? &reference.reset : nullptr, &reference.resetAll })
+      {
+        if (source == nullptr)
+          continue;
+        auto old = source->find(pObject);
+        if (old != source->end())
+        {
+          p.setValue(old->second, kSnapshotFramework, false);
+          return;
+        }
+      }
+    });
+  return set;
+}
+
+static void rebaseResetSnapshots(CModel* pModel, const ResetReference& reference)
+{
+  rebasedSnapshot(pModel, kResetAllSnapshot, reference);
+  _removeFixedElementsFromSet(rebasedSnapshot(pModel, kResetSnapshot, reference));
 }
 
 struct DataHandlerInterfaceGuard
@@ -806,7 +949,7 @@ static bool setInitialConcentrationByDisplayName(const std::string& name, double
     return false;
 
   auto* obj = const_cast<CDataObject*>(pDataModel->findObjectByDisplayName(name));
-  auto* set = getNamedParameterSet(model, "_initial_state_variables_only");
+  auto* set = getNamedParameterSet(model, kResetSnapshot);
   if (obj == nullptr || set == nullptr)
     return false;
 
@@ -863,6 +1006,9 @@ void setValue(const std::string& nameOrId, double value)
     if (pReaction != nullptr && pParam != nullptr)
     {
       pReaction->setParameterValue(pParam->getObjectName(), value);
+      // a run starts from the math container's initial state and writes it
+      // back to the model: copy the new value there too, or it is lost
+      updateInitialValuesCached(model, pParam->getValueReference(), true);
       return;
     }
   }
@@ -2293,8 +2439,20 @@ std::string applyModelChanges(const std::string& json)
 
   auto* pModel = pDataModel->getModel();
 
+  // taken before the first change; the reset snapshots are rebased from it
+  // after the patch, also when it fails after changing the model
+  std::optional<ResetReference> resetReference;
+
   auto fail = [&](const std::string& messages) -> std::string
   {
+    try
+    {
+      if (resetReference)
+        rebaseResetSnapshots(pModel, *resetReference);
+    }
+    catch (...)
+    {
+    }
     try
     {
       buildModelInfoKeepingSelection();
@@ -2361,6 +2519,8 @@ std::string applyModelChanges(const std::string& json)
       error = validateCreates(pModel->getEvents(), events, "events");
     if (!error.empty())
       return fail(error);
+
+    resetReference = captureResetReference(pModel);
 
     if (patch.contains("model"))
     {
@@ -2433,6 +2593,7 @@ std::string applyModelChanges(const std::string& json)
       auto* compartment = pModel->createCompartment(jsonGetString(item, "name"), size);
       if (compartment == nullptr)
         return fail("Failed to create compartment '" + jsonGetString(item, "name") + "'");
+      resetReference->created.insert(compartment);
       error = applyCompartmentAttributes(pModel, compartment, item);
       if (!error.empty())
         return fail(error);
@@ -2445,6 +2606,7 @@ std::string applyModelChanges(const std::string& json)
       auto* param = pModel->createModelValue(jsonGetString(item, "name"), value);
       if (param == nullptr)
         return fail("Failed to create global parameter '" + jsonGetString(item, "name") + "'");
+      resetReference->created.insert(param);
       error = applyParameterAttributes(pModel, param, item);
       if (!error.empty())
         return fail(error);
@@ -2466,6 +2628,7 @@ std::string applyModelChanges(const std::string& json)
       auto* metab = pModel->createMetabolite(jsonGetString(item, "name"), compartment, concentration, status);
       if (metab == nullptr)
         return fail("Failed to create species '" + jsonGetString(item, "name") + "'");
+      resetReference->created.insert(metab);
       error = applySpeciesAttributes(pModel, metab, item);
       if (!error.empty())
         return fail(error);
@@ -2475,6 +2638,7 @@ std::string applyModelChanges(const std::string& json)
       auto* reaction = pModel->createReaction(jsonGetString(item, "name"));
       if (reaction == nullptr)
         return fail("Failed to create reaction '" + jsonGetString(item, "name") + "'");
+      resetReference->created.insert(reaction);
       error = applyReactionAttributes(pModel, reaction, item);
       if (!error.empty())
         return fail(error);
@@ -2591,6 +2755,8 @@ std::string applyModelChanges(const std::string& json)
       else
         removeFromSelectionList(metab->getObjectName());
     }
+
+    rebaseResetSnapshots(pModel, *resetReference);
   }
   catch (CCopasiException&)
   {
@@ -2638,22 +2804,8 @@ void loadCommon()
 {
   auto* pModel = pDataModel->getModel();
   pModel->applyInitialValues();
-  auto& sets = pModel->getModelParameterSets();
-
-  auto ensureSet = [&](const std::string& name) -> CModelParameterSet*
-    {
-      auto idx = sets.getIndex(name);
-      if (idx != C_INVALID_INDEX)
-        sets.remove(name);
-      auto* set = new CModelParameterSet(name);
-      sets.add(set, true);
-      set->createFromModel();
-      return set;
-    };
-
-  ensureSet("_initial_state");
-  auto* variablesOnly = ensureSet("_initial_state_variables_only");
-  _removeFixedElementsFromSet(variablesOnly);
+  newSnapshotFromModel(pModel, kResetAllSnapshot);
+  _removeFixedElementsFromSet(newSnapshotFromModel(pModel, kResetSnapshot));
 }
 
 std::string loadCombineArchive(const std::string& modelFile)
@@ -2809,7 +2961,7 @@ void reset()
     initCps();
 
   auto* pModel = pDataModel ? pDataModel->getModel() : nullptr;
-  auto* set = getNamedParameterSet(pModel, "_initial_state_variables_only");
+  auto* set = getNamedParameterSet(pModel, kResetSnapshot);
   if (set == nullptr || pModel == nullptr)
     return;
   set->updateModel();
@@ -2822,7 +2974,7 @@ void resetAll()
     initCps();
 
   auto* pModel = pDataModel ? pDataModel->getModel() : nullptr;
-  auto* set = getNamedParameterSet(pModel, "_initial_state");
+  auto* set = getNamedParameterSet(pModel, kResetAllSnapshot);
   if (set == nullptr || pModel == nullptr)
     return;
   set->updateModel();

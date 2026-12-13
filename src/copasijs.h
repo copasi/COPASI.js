@@ -131,6 +131,12 @@ std::string getModelInfo();
 /// the same snapshot as @see getModelInfo. On failure `{ "status": "error",
 /// "messages": "..." }` is returned and no changes are applied if
 /// validation fails.
+///
+/// The changes define the model anew: values the patch sets become what
+/// reset() and resetAll() return to; other values keep their reset values
+/// (for species the initial condition, not the end state of a run). The
+/// current state is kept, so the next run continues from it, starting from
+/// any value the patch changed.
 std::string applyModelChanges(const std::string& json);
 
 /// @brief loads a model from a file
@@ -153,16 +159,19 @@ std::string loadModel(const std::string& modelString);
 /// @return the model info as string
 std::string newModel();
 
-/// @brief resets the model
+/// @brief resets the transient state
 ///
-/// This function resets the models floating species and entities with 
-/// ODEs back to their initial values.
+/// Species, compartments and global quantities that change during a run go
+/// back to their initial values: as loaded or last set by applyModelChanges,
+/// or by setValue on an initial value (e.g. "[S1]_0"). Constants (fixed
+/// values, local parameters) keep their current values.
 void reset();
 
 /// @brief resets the model completely
 ///
-/// This function resets the model to the state after loading
-/// the model. 
+/// Like reset(), and constants go back too: the model returns to its state
+/// after loading or after the last applyModelChanges, undoing all setValue
+/// changes since.
 void resetAll();
 
 
@@ -633,6 +642,12 @@ std::vector<double> getLocalParameterValues();
 double getValue(const std::string& nameOrId);
 
 /// @brief sets the value of the selected symbol
+///
+/// With a name or SBML id (e.g. "S1") the current value is set and the next
+/// run starts from it; reset() undoes it for species and other values that
+/// change during a run, resetAll() for constants. With an initial value
+/// (e.g. "[S1]_0") the initial condition is set, which reset() keeps and
+/// resetAll() undoes.
 /// @param nameOrId the symbol to set (name or sbml id)
 /// @param value the value to set
 void setValue(const std::string& nameOrId, double value);

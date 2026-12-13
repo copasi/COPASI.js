@@ -15,7 +15,11 @@ class CExperiment;
 /// @brief returns the version of the COPASI library
 std::string getVersion();
 
-/// @brief returns all messages from the COPASI library
+/// @brief returns all messages from the COPASI library and removes them
+///
+/// Errors of a failed operation stay readable here until read or cleared,
+/// also when the operation returned them already. getModelInfo() reports
+/// pending messages once and removes them.
 /// @param start the start index of the messages (default 0)
 /// @param filter a filter to apply to the messages (messages containing this string will be skipped)
 ///        (default "" = no message will be skipped)
@@ -1015,6 +1019,20 @@ void setIndent(int indent);
 /// @brief returns the current indentation level for the json output
 /// @return the current indentation level for the json output
 int getIndent();
+
+/// @brief sets what compartment size, quantity unit and Avogadro changes
+/// preserve for species
+///
+/// "concentration" (default): species keep their concentrations, and their
+/// particle numbers change; "particle_number": the other way round. Applies
+/// to applyModelChanges, setValue on a compartment and the values reset() /
+/// resetAll() return to. One setting for the module; it survives model loads.
+/// @param value "concentration" or "particle_number"
+/// @return false for any other value (the setting is unchanged)
+bool setPreserve(const std::string& value);
+
+/// @brief returns what volume and unit changes preserve (see setPreserve)
+std::string getPreserve();
 
 
 /// @brief this function converts a parameter group to a json object

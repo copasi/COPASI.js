@@ -82,7 +82,13 @@ class COPASI {
     }
 
     /**
-     * Returns messages from the COPASI library.
+     * Returns messages from the COPASI library and removes them.
+     *
+     * Errors of a failed operation stay readable here until read or cleared,
+     * also when the operation already returned them (e.g. in `messages` of
+     * its result); for the 2D simulation functions, which return `[]` on
+     * failure, this is where the reason is. {@link COPASI#modelInfo}
+     * reports pending messages once and removes them.
      *
      * @param {number} [start=0] the start index of the messages
      * @param {string} [filter=""] messages containing this string will be skipped
@@ -1765,7 +1771,11 @@ class COPASI {
 
 
     /**
-     * Converts the model to an irreversible form.
+     * Converts the model to an irreversible form: each reversible reaction
+     * is split into a forward and a backward reaction (`v1 (forward)`,
+     * `v1 (backward)`). Like {@link COPASI#applyModelChanges} this is a
+     * model change: {@link COPASI#reset} and {@link COPASI#resetAll} return
+     * to the converted model with the initial values from before.
      * @returns {object} the irreversible model see loadModel, or an object with the error message
      */
     convertToIrreversible() {
@@ -1781,6 +1791,24 @@ class COPASI {
     }
     set indent(value) {
         this.Module.setIndent(value);
+    }
+
+    /**
+     * What compartment size, quantity unit and Avogadro changes preserve for
+     * species: `"concentration"` (default) keeps their concentrations and
+     * changes their particle numbers, `"particle_number"` the other way
+     * round. Applies to {@link COPASI#applyModelChanges},
+     * {@link COPASI#setValue} on a compartment, and the values
+     * {@link COPASI#reset} and {@link COPASI#resetAll} return to. One setting
+     * for the module; it survives model loads. Other values are ignored.
+     * @type {"concentration"|"particle_number"}
+     */
+    get preserve() {
+        return this.Module.getPreserve();
+    }
+
+    set preserve(value) {
+        this.Module.setPreserve(value);
     }
 
 }

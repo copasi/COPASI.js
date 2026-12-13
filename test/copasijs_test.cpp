@@ -1257,8 +1257,12 @@ TEST_CASE("Test Messages", "[copasijs][messages]")
     Instance instance;
     std::string model = loadFromFile("none-existing");
     REQUIRE(!model.empty());
+    // the load error is in the result and stays readable through getMessages
+    auto loadMessages = nlohmann::ordered_json::parse(model)["messages"].get<std::string>();
+    REQUIRE(!loadMessages.empty());
     auto messages = getMessages();
-    REQUIRE(messages.empty());
+    REQUIRE(messages == loadMessages);
+    REQUIRE(getMessages().empty());
     CCopasiMessage(CCopasiMessage::WARNING, "random message to ignore 1");
     CCopasiMessage(CCopasiMessage::WARNING, "random message to ignore 2");
 
@@ -2047,6 +2051,27 @@ TEST_CASE("reset and resetAll after setValue and model changes", "[copasijs][res
     REQUIRE(getValue("X") == Approx(1));
   }
 
+  SECTION("a compartment size change keeps the species' initial concentrations")
+  {
+    run();
+    apply({{"compartments", {{{"name", "compartment"}, {"size", 2}}}}});
+    reset();
+    REQUIRE(getValue("X") == Approx(x0));
+    run();
+    resetAll();
+    REQUIRE(getValue("X") == Approx(x0));
+  }
+
+  SECTION("an applyModelChanges value equal to the current one is still taken")
+  {
+    run();
+    const double end = getValue("X");
+    apply({{"species", {{{"name", "X"}, {"initial_concentration", end}}}}});
+    run();
+    reset();
+    REQUIRE(getValue("X") == Approx(end));
+  }
+
   SECTION("applyModelChanges on a local parameter")
   {
     apply({{"reactions", {{{"name", "R1"}, {"local_parameters", {{{"name", "k1"}, {"value", 5}}}}}}}});
@@ -2112,8 +2137,162 @@ TEST_CASE("reset and resetAll after setValue and model changes", "[copasijs][res
     resetAll();
     REQUIRE(getValue("S1") == Approx(0));
   }
+
+  SECTION("convertToIrreversible is a model change")
+  {
+    REQUIRE(ordered_json::parse(newModel())["status"] == "success");
+    apply({
+      {"compartments", {{{"op", "create"}, {"name", "cell"}, {"size", 1}}}},
+      {"species", {
+        {{"op", "create"}, {"name", "X0"}, {"compartment", "cell"}, {"initial_concentration", 10}, {"type", "fixed"}},
+        {{"op", "create"}, {"name", "S1"}, {"compartment", "cell"}, {"initial_concentration", 0}},
+        {{"op", "create"}, {"name", "X1"}, {"compartment", "cell"}, {"initial_concentration", 0}, {"type", "fixed"}}}},
+      {"reactions", {
+        {{"op", "create"}, {"name", "v1"}, {"scheme", "X0 = S1"},
+         {"local_parameters", {{{"name", "k1"}, {"value", 1}}, {{"name", "k2"}, {"value", 0.5}}}}},
+        {{"op", "create"}, {"name", "v2"}, {"scheme", "S1 -> X1"},
+         {"local_parameters", {{{"name", "k1"}, {"value", 3}}}}}}}});
+    setValue("(v2).k1", 6);  // a constant changed before the conversion
+    run();
+    REQUIRE(getValue("S1") > 1);
+
+    auto info = ordered_json::parse(convertToIrreversible());
+    CAPTURE(info.dump());
+    REQUIRE(info["status"] == "success");
+    REQUIRE(getValue("(v1 (forward)).k1") == Approx(1));
+    REQUIRE(getValue("(v1 (backward)).k1") == Approx(0.5));
+
+    reset();
+    REQUIRE(getValue("S1") == Approx(0));
+    REQUIRE(getValue("(v2).k1") == Approx(6));
+    run();
+    resetAll();
+    REQUIRE(getValue("S1") == Approx(0));
+    REQUIRE(getValue("(v2).k1") == Approx(3));
+  }
 }
 
+
+TEST_CASE("errors of a failed run stay readable through getMessages", "[copasijs][messages]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  REQUIRE(ordered_json::parse(newModel())["status"] == "success");
+  auto patch = ordered_json{
+    {"compartments", {{{"op", "create"}, {"name", "cell"}, {"size", 1}}}},
+    {"species", {
+      {{"op", "create"}, {"name", "X0"}, {"compartment", "cell"}, {"initial_concentration", 10}, {"type", "fixed"}},
+      {{"op", "create"}, {"name", "S1"}, {"compartment", "cell"}, {"initial_concentration", 0}}}},
+    {"reactions", {{{"op", "create"}, {"name", "v1"}, {"scheme", "X0 = S1"},
+                    {"local_parameters", {{{"name", "k1"}, {"value", 1}}, {{"name", "k2"}, {"value", 0.5}}}}}}}};
+  REQUIRE(ordered_json::parse(applyModelChanges(patch.dump()))["status"] == "success");
+
+  // stochastic simulation needs irreversible reactions
+  REQUIRE(setMethod("Time-Course", "Stochastic (Direct method)"));
+  auto result = ordered_json::parse(simulateEx(0, 10, 3));
+  REQUIRE(result["status"] == "error");
+  const auto messages = getMessages();
+  CAPTURE(messages);
+  REQUIRE(messages.find("reversible") != std::string::npos);
+  REQUIRE(messages == result["messages"].get<std::string>());
+  REQUIRE(getMessages().empty());  // reading through the API empties the queue
+
+  // the kept messages do not stop later runs
+  REQUIRE(setMethod("Time-Course", "Deterministic (LSODA)"));
+  REQUIRE(ordered_json::parse(simulateEx(0, 10, 3))["status"] == "success");
+
+  // a failed model change keeps COPASI's messages too
+  clearMessages();
+  auto failed = ordered_json::parse(applyModelChanges(
+    R"({"species":[{"name":"S1","initial_expression":"[X0] +* 2"}]})"));
+  CAPTURE(failed.dump());
+  REQUIRE(failed["status"] == "error");
+  REQUIRE(getMessages().find("Parser error") != std::string::npos);
+}
+
+TEST_CASE("preserve setting for volume and unit changes", "[copasijs][preserve]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  struct RestoreDefault { ~RestoreDefault() { setPreserve("concentration"); } } restoreDefault;
+  const auto brusselator = getTestFile("../example_files/brusselator.cps");
+
+  auto initialX = [](const char* field)
+  {
+    const auto info = buildModelInfo();
+    for (auto& s : info["species"])
+      if (s["name"] == "X")
+        return s[field].get<double>();
+    return std::numeric_limits<double>::quiet_NaN();
+  };
+  auto apply = [](const ordered_json& patch)
+  {
+    auto result = ordered_json::parse(applyModelChanges(patch.dump()));
+    CAPTURE(patch.dump(), result.dump());
+    REQUIRE(result["status"] == "success");
+  };
+  auto nextRunStartsAt = []
+  {
+    simulateEx(0, 1, 2, false);
+    return matrixRows().front()[1];
+  };
+
+  SECTION("setting")
+  {
+    REQUIRE(getPreserve() == "concentration");
+    REQUIRE_FALSE(setPreserve("volume"));
+    REQUIRE(getPreserve() == "concentration");
+    REQUIRE(setPreserve("particle_number"));
+    REQUIRE(!loadFromFile(brusselator).empty());
+    REQUIRE(getPreserve() == "particle_number");  // survives a model load
+  }
+
+  for (const std::string preserve : {"concentration", "particle_number"})
+  {
+    const bool concentration = preserve == "concentration";
+
+    DYNAMIC_SECTION("compartment size, after a run, preserve " << preserve)
+    {
+      REQUIRE(setPreserve(preserve));
+      REQUIRE(!loadFromFile(brusselator).empty());
+      const double x0 = getValue("X");
+      simulateEx(0, 5, 2, false);
+      const double end = initialX("initial_concentration");
+      apply({{"compartments", {{{"name", "compartment"}, {"size", 2}}}}});
+      REQUIRE(initialX("initial_concentration") == Approx(concentration ? end : end / 2));
+      reset();
+      REQUIRE(getValue("X") == Approx(concentration ? x0 : x0 / 2));
+      resetAll();
+      REQUIRE(getValue("X") == Approx(concentration ? x0 : x0 / 2));
+    }
+
+    DYNAMIC_SECTION("quantity unit, preserve " << preserve)
+    {
+      REQUIRE(setPreserve(preserve));
+      REQUIRE(!loadFromFile(brusselator).empty());
+      const double x0 = getValue("X");
+      const double n0 = initialX("initial_particle_number");
+      apply({{"model", {{"quantity_unit", "mol"}}}});  // from mmol
+      REQUIRE(initialX("initial_concentration") == Approx(concentration ? x0 : x0 / 1000));
+      REQUIRE(initialX("initial_particle_number") == Approx(concentration ? n0 * 1000 : n0));
+      reset();
+      REQUIRE(getValue("X") == Approx(concentration ? x0 : x0 / 1000));
+    }
+
+    DYNAMIC_SECTION("setValue on a compartment, preserve " << preserve)
+    {
+      REQUIRE(setPreserve(preserve));
+      REQUIRE(!loadFromFile(brusselator).empty());
+      const double x0 = getValue("X");
+      setValue("compartment", 2);
+      REQUIRE(nextRunStartsAt() == Approx(concentration ? x0 : x0 / 2));
+      reset();  // keeps the size (a constant), the species return to their initial state
+      REQUIRE(getValue("X") == Approx(concentration ? x0 : x0 / 2));
+      resetAll();  // size back to 1
+      REQUIRE(getValue("X") == Approx(x0));
+    }
+  }
+}
 
 #ifdef _MSC_VER
 #include <crtdbg.h>

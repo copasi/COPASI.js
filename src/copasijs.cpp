@@ -123,6 +123,8 @@ static CDataHandler* mpDataHandler = nullptr;
 static CDataHandler* mpLastDataHandler = nullptr;
 static bool mAutoUpdateModel = true;
 static int mIndent = 2;
+// what compartment size, quantity unit and Avogadro changes keep for species
+static CCore::Framework mPreserve = CCore::Framework::Concentration;
 static std::vector<double> mSimulationMatrix;
 static size_t mSimulationMatrixRows = 0;
 static size_t mSimulationMatrixCols = 0;
@@ -290,60 +292,90 @@ static SnapshotValues snapshotValues(CModelParameterSet& set)
   return values;
 }
 
-// What applyModelChanges needs to rebase the snapshots, taken before the
-// patch changes anything. Objects are matched by address, so renamed elements
-// keep their values; elements the patch creates are recorded, so that an
-// address reused after a delete is not mistaken for the old element.
+// What a model change needs to rebase the snapshots, taken before it changes
+// anything. Objects are matched by address, so renamed elements keep their
+// values. The change records what it sets explicitly (markSetByModelChange);
+// created elements count as set, which also keeps an address reused after a
+// delete from being mistaken for the old element.
 struct ResetReference
 {
-  SnapshotValues model;     // the model's initial values before the patch
-  SnapshotValues resetAll;  // the snapshots before the patch
+  SnapshotValues resetAll;  // the snapshots before the change
   SnapshotValues reset;
   std::set<const CDataObject*> created;
+  std::set<const CDataObject*> set;
+  // particle numbers per concentration unit of each species before the change
+  std::map<const CDataObject*, double> speciesFactor;
 };
+
+// particle numbers per concentration unit: compartment size x quantity factor
+static double speciesFactor(const CMetab& metab, const CModel& model)
+{
+  const auto* pCompartment = metab.getCompartment();
+  return pCompartment != nullptr
+    ? pCompartment->getInitialValue() * model.getQuantity2NumberFactor()
+    : std::numeric_limits<double>::quiet_NaN();
+}
 
 static ResetReference captureResetReference(CModel* pModel)
 {
   ResetReference reference;
-  CModelParameterSet current("_current", pModel);
-  current.createFromModel();
-  reference.model = snapshotValues(current);
   if (auto* set = getNamedParameterSet(pModel, kResetAllSnapshot))
     reference.resetAll = snapshotValues(*set);
   if (auto* set = getNamedParameterSet(pModel, kResetSnapshot))
     reference.reset = snapshotValues(*set);
+  for (const auto& metab : pModel->getMetabolites())
+    reference.speciesFactor[&metab] = speciesFactor(metab, *pModel);
   return reference;
 }
 
-static bool sameSnapshotValue(double a, double b)
+// The reference a model change in progress records into (null otherwise).
+static ResetReference* spRecordingReference = nullptr;
+
+struct RecordModelChange
 {
-  return a == b || std::fabs(a - b) <= 1e-12 * std::max(std::fabs(a), std::fabs(b));
+  explicit RecordModelChange(ResetReference& reference) { spRecordingReference = &reference; }
+  ~RecordModelChange() { spRecordingReference = nullptr; }
+};
+
+static void markSetByModelChange(const CDataObject* pObject)
+{
+  if (spRecordingReference != nullptr && pObject != nullptr)
+    spRecordingReference->set.insert(pObject);
 }
 
-// A new snapshot of the model after a patch. Values the patch set (new
-// elements, changed values) are taken from the model. Other values keep their
-// reference: transient values (species, compartments and global quantities
-// that change during a run) the initial condition from the reset snapshot,
-// not a run's end state held in the model; constants the resetAll snapshot,
-// so resetAll() still undoes setValue() changes made before the patch.
+// A new snapshot of the model after a change. Values the change set
+// explicitly (and created elements) are taken from the model. Other values
+// keep their reference: transient values (species, compartments and global
+// quantities that change during a run) the initial condition from the reset
+// snapshot, not a run's end state held in the model; constants the resetAll
+// snapshot, so resetAll() still undoes setValue() changes made before. A
+// species whose particle numbers per concentration changed (its compartment's
+// size, the quantity unit, a move) keeps its reference concentration with
+// preserve "concentration", its reference particle number otherwise.
 static CModelParameterSet* rebasedSnapshot(CModel* pModel, const std::string& name, const ResetReference& reference)
 {
   auto* set = newSnapshotFromModel(pModel, name);
   forEachSnapshotValue(*set, nullptr, [&](CModelParameter& p, const CDataObject* pReaction)
     {
       const CDataObject* pObject = p.getObject();
-      if (pObject == nullptr)
-        return;
-      auto before = reference.model.find(pObject);
-      if (before == reference.model.end() || reference.created.count(pObject) != 0
+      if (pObject == nullptr || reference.created.count(pObject) != 0 || reference.set.count(pObject) != 0
           || (pReaction != nullptr && reference.created.count(pReaction) != 0))
-        return;  // created by the patch
-      if (!sameSnapshotValue(before->second, p.getValue(kSnapshotFramework)))
-        return;  // changed by the patch
+        return;
       // reaction parameters mapped to a global quantity follow it
       if (p.getType() == CModelParameter::Type::ReactionParameter
           && p.getSimulationType() != CModelEntity::Status::FIXED)
         return;
+
+      double scale = 1;
+      const auto* pMetab = mPreserve == CCore::Framework::Concentration
+        ? dynamic_cast<const CMetab*>(pObject) : nullptr;
+      if (pMetab != nullptr)
+      {
+        auto before = reference.speciesFactor.find(pObject);
+        const double after = speciesFactor(*pMetab, *pModel);
+        if (before != reference.speciesFactor.end() && before->second > 0 && std::isfinite(after))
+          scale = after / before->second;
+      }
 
       const bool transient = p.getSimulationType() != CModelEntity::Status::FIXED;
       for (const auto* source : { transient ? &reference.reset : nullptr, &reference.resetAll })
@@ -353,7 +385,7 @@ static CModelParameterSet* rebasedSnapshot(CModel* pModel, const std::string& na
         auto old = source->find(pObject);
         if (old != source->end())
         {
-          p.setValue(old->second, kSnapshotFramework, false);
+          p.setValue(old->second * scale, kSnapshotFramework, false);
           return;
         }
       }
@@ -393,6 +425,44 @@ void setIndent(int indent)
 int getIndent()
 {
   return mIndent;
+}
+
+bool setPreserve(const std::string& value)
+{
+  if (value == "concentration")
+    mPreserve = CCore::Framework::Concentration;
+  else if (value == "particle_number")
+    mPreserve = CCore::Framework::ParticleNumbers;
+  else
+    return false;
+  return true;
+}
+
+std::string getPreserve()
+{
+  return mPreserve == CCore::Framework::Concentration ? "concentration" : "particle_number";
+}
+
+// Changes a compartment's initial size with change(). COPASI's refresh keeps
+// the particle numbers of its species; with preserve "concentration" they keep
+// their initial concentrations instead.
+template <typename Fn>
+static void changeCompartmentSize(CModel* pModel, CCompartment* compartment, Fn&& change)
+{
+  std::vector<std::pair<CMetab*, double>> kept;
+  if (mPreserve == CCore::Framework::Concentration)
+    for (auto& metab : compartment->getMetabolites())
+      kept.emplace_back(&metab, metab.getInitialConcentration());
+
+  change();
+
+  for (auto& [pMetab, concentration] : kept)
+  {
+    auto* obj = pMetab->getInitialConcentrationReference();
+    pModel->updateInitialValues(obj, false);
+    pMetab->setInitialConcentration(concentration);
+    pModel->updateInitialValues(obj, false);
+  }
 }
 
 ordered_json convertGroupToJson(CCopasiParameterGroup* pGroup, bool basicOnly /* = true*/)
@@ -729,7 +799,12 @@ std::string getVersion()
   return current.getVersion();
 }
 
-std::string getMessages(int start, const std::string& filter)
+// Reads COPASI's messages after position start as text, oldest first,
+// leaving out filter matches and noise. Reading pops them off COPASI's queue;
+// with keep, the messages in the text are put back unchanged, so that callers
+// can still read them with getMessages(). They go back as RAW messages: same
+// text, but they no longer count as errors for the queue's highest severity.
+static std::string readMessages(int start, const std::string& filter, bool keep)
 {
   if (CCopasiMessage::size() <= start)
     return "";
@@ -753,10 +828,35 @@ std::string getMessages(int start, const std::string& filter)
 
   std::stringstream str;
   for (auto it = messsages.rbegin(); it != messsages.rend(); ++it)
+  {
     str << *it << std::endl;
-
+    if (keep)
+      CCopasiMessage(CCopasiMessage::RAW, "%s", it->c_str());
+  }
 
   return str.str();
+}
+
+std::string getMessages(int start, const std::string& filter)
+{
+  return readMessages(start, filter, false);
+}
+
+// For error texts built inside this API: the messages stay readable through
+// getMessages() afterwards.
+static std::string keptMessages(int start = 0, const std::string& filter = "")
+{
+  return readMessages(start, filter, true);
+}
+
+// Puts message text read with getMessages back, e.g. after an internal model
+// info refresh took messages that must stay readable.
+static void putBackMessages(std::string text)
+{
+  while (!text.empty() && text.back() == '\n')
+    text.pop_back();
+  if (!text.empty())
+    CCopasiMessage(CCopasiMessage::RAW, "%s", text.c_str());
 }
 
 ordered_json convertDataHandlerToJSON(const CDataHandler& dh, bool includeData)
@@ -932,11 +1032,29 @@ bool setModelElement(std::map<std::string, CModelElement>& map, std::map<std::st
   CModelEntity* pEntity = dynamic_cast<CModelEntity*>(el->pObj);
   if (pEntity)
   {
-    pEntity->setValue(value);
-    pEntity->setInitialValue(value);
-    std::set<const CDataObject*> changes = { pEntity->getInitialValueReference(), pEntity->getValueReference() };
-
-    updateInitialValuesCached(model, changes, true);
+    auto change = [&]
+      {
+        pEntity->setValue(value);
+        pEntity->setInitialValue(value);
+        std::set<const CDataObject*> changes = { pEntity->getInitialValueReference(), pEntity->getValueReference() };
+        updateInitialValuesCached(model, changes, true);
+      };
+    if (auto* pCompartment = dynamic_cast<CCompartment*>(pEntity))
+    {
+      const double oldSize = pCompartment->getInitialValue();
+      changeCompartmentSize(model, pCompartment, change);
+      // reset() keeps the new size (a constant); with preserve
+      // "concentration" its species return to their initial concentrations,
+      // so convert their reset values (particle numbers) to the new size.
+      // The resetAll() values stay: resetAll() restores the old size too.
+      auto* set = getNamedParameterSet(model, kResetSnapshot);
+      if (mPreserve == CCore::Framework::Concentration && set != nullptr && oldSize > 0)
+        for (const auto& metab : pCompartment->getMetabolites())
+          if (auto* p = const_cast<CModelParameter*>(set->getModelParameter(metab.getCN())))
+            p->setValue(p->getValue(kSnapshotFramework) * value / oldSize, kSnapshotFramework, false);
+    }
+    else
+      change();
     return true;
   }
 
@@ -1598,6 +1716,7 @@ ordered_json buildModelInfo()
   modelInfo["model"]["time"] = pModel->getTime();
  
   modelInfo["status"] = "success";
+  // a status report: it delivers pending messages once and removes them
   modelInfo["messages"] = getMessages(0, "No Output");
 
   setSelectionList(mSelectionList);
@@ -1917,6 +2036,7 @@ static std::string applyEntityCommon(CModelEntity* entity, const ordered_json& i
       return error;
     if (!entity->setStatus(status))
       return "Failed to set type";
+    markSetByModelChange(entity);
   }
   if (jsonContainsKey(item, "initial_expression"))
   {
@@ -1925,6 +2045,7 @@ static std::string applyEntityCommon(CModelEntity* entity, const ordered_json& i
     auto infix = displayExpressionToInfix(pDataModel, item.at("initial_expression").get<std::string>());
     if (entity->setInitialExpression(infix).isError())
       return "Failed to set initial_expression";
+    markSetByModelChange(entity);
   }
   if (jsonContainsKey(item, "expression"))
   {
@@ -1979,13 +2100,16 @@ static std::string applyModelAttributes(CModel* pModel, const ordered_json& mode
   {
     if (!model.at("quantity_unit").is_string())
       return "'model.quantity_unit' must be a string";
-    pModel->setQuantityUnit(model.at("quantity_unit").get<std::string>(), CCore::Framework::Concentration);
+    pModel->setQuantityUnit(model.at("quantity_unit").get<std::string>(), mPreserve);
   }
   double number = 0;
   if (jsonGetNumber(model, "initial_time", number))
+  {
     pModel->setInitialTime(number);
+    markSetByModelChange(pModel);
+  }
   if (jsonGetNumber(model, "avogadro", number))
-    pModel->setAvogadro(number, CCore::Framework::Concentration);
+    pModel->setAvogadro(number, mPreserve);
   if (jsonContainsKey(model, "model_type"))
   {
     if (!model.at("model_type").is_string())
@@ -2018,10 +2142,14 @@ static std::string applyCompartmentAttributes(CModel* pModel, CCompartment* comp
   double size = 0;
   if (jsonGetNumber(item, "size", size))
   {
-    auto* obj = compartment->getInitialValueReference();
-    pModel->updateInitialValues(obj, false);
-    compartment->setInitialValue(size);
-    pModel->updateInitialValues(obj, false);
+    changeCompartmentSize(pModel, compartment, [&]
+      {
+        auto* obj = compartment->getInitialValueReference();
+        pModel->updateInitialValues(obj, false);
+        compartment->setInitialValue(size);
+        pModel->updateInitialValues(obj, false);
+      });
+    markSetByModelChange(compartment);
   }
   return applyEntityCommon(compartment, item);
 }
@@ -2055,6 +2183,7 @@ static std::string applySpeciesAttributes(CModel* pModel, CMetab* metab, const o
     pModel->updateInitialValues(obj, false);
     metab->setInitialValue(number);
     pModel->updateInitialValues(obj, false);
+    markSetByModelChange(metab);
   }
   if (jsonGetNumber(item, "initial_concentration", number))
   {
@@ -2062,6 +2191,7 @@ static std::string applySpeciesAttributes(CModel* pModel, CMetab* metab, const o
     pModel->updateInitialValues(obj, false);
     metab->setInitialConcentration(number);
     pModel->updateInitialValues(obj, false);
+    markSetByModelChange(metab);
   }
   return {};
 }
@@ -2082,9 +2212,13 @@ static std::string applyParameterAttributes(CModel* pModel, CModelValue* param, 
     pModel->updateInitialValues(obj, false);
     param->setInitialValue(number);
     pModel->updateInitialValues(obj, false);
+    markSetByModelChange(param);
   }
   if (jsonGetNumber(item, "value", number))
+  {
     param->setValue(number);
+    markSetByModelChange(param);
+  }
   return {};
 }
 
@@ -2108,6 +2242,7 @@ static std::string applyLocalParameters(CReaction* reaction, const ordered_json&
     if (!reaction->isLocalParameter(name))
       return "Not a local parameter: " + name;
     reaction->setParameterValue(name, value);
+    markSetByModelChange(reaction->getParameters().getParameter(name));
   }
   return {};
 }
@@ -2455,7 +2590,11 @@ std::string applyModelChanges(const std::string& json)
     }
     try
     {
-      buildModelInfoKeepingSelection();
+      // the refresh reports pending messages and removes them; they belong
+      // to this failure and stay readable through getMessages()
+      auto info = buildModelInfoKeepingSelection();
+      if (info.contains("messages") && info["messages"].is_string())
+        putBackMessages(info["messages"].get<std::string>());
     }
     catch (...)
     {
@@ -2521,6 +2660,7 @@ std::string applyModelChanges(const std::string& json)
       return fail(error);
 
     resetReference = captureResetReference(pModel);
+    RecordModelChange recording(*resetReference);
 
     if (patch.contains("model"))
     {
@@ -2690,7 +2830,7 @@ std::string applyModelChanges(const std::string& json)
     }
 
     if (!pModel->forceCompile(nullptr))
-      return fail(std::string("Failed to compile model: ") + getMessages());
+      return fail(std::string("Failed to compile model: ") + keptMessages());
 
     // Numeric initials must be applied after compile; compile refreshes the
     // math container and can otherwise restore previous initial values.
@@ -2760,7 +2900,7 @@ std::string applyModelChanges(const std::string& json)
   }
   catch (CCopasiException&)
   {
-    return fail(getMessages());
+    return fail(keptMessages());
   }
   catch (const std::exception& e)
   {
@@ -2822,7 +2962,7 @@ std::string loadCombineArchive(const std::string& modelFile)
       CCopasiMessage message(CCopasiMessage::ERROR, "Error loading model");
       ordered_json modelInfo;
       modelInfo["status"] = "error";
-      modelInfo["messages"] = getMessages();
+      modelInfo["messages"] = keptMessages();
       return modelInfo.dump(mIndent);
     }
 
@@ -2832,7 +2972,7 @@ std::string loadCombineArchive(const std::string& modelFile)
   {
     ordered_json modelInfo;
     modelInfo["status"] = "error";
-    modelInfo["messages"] = getMessages();
+    modelInfo["messages"] = keptMessages();
     return modelInfo.dump(mIndent);
   }
   catch (std::exception& e)
@@ -2861,7 +3001,7 @@ std::string loadFromFile(const std::string& modelFile)
         CCopasiMessage message(CCopasiMessage::ERROR, "Error loading model");
         ordered_json modelInfo;
         modelInfo["status"] = "error";
-        modelInfo["messages"] = getMessages();
+        modelInfo["messages"] = keptMessages();
         return modelInfo.dump(mIndent);
       }
 
@@ -2871,7 +3011,7 @@ std::string loadFromFile(const std::string& modelFile)
   {
     ordered_json modelInfo;
     modelInfo["status"] = "error";
-    modelInfo["messages"] = getMessages();
+    modelInfo["messages"] = keptMessages();
     return modelInfo.dump(mIndent);
   }
   catch (std::exception& e)
@@ -2900,7 +3040,7 @@ std::string loadModel(const std::string& cpsCode)
         CCopasiMessage message(CCopasiMessage::ERROR, "Error loading model");
         ordered_json modelInfo;
         modelInfo["status"] = "error";
-        modelInfo["messages"] = getMessages();
+        modelInfo["messages"] = keptMessages();
         return modelInfo.dump(mIndent);
       }
 
@@ -2910,7 +3050,7 @@ std::string loadModel(const std::string& cpsCode)
   {
     ordered_json modelInfo;
     modelInfo["status"] = "error";
-    modelInfo["messages"] = getMessages();
+    modelInfo["messages"] = keptMessages();
     return modelInfo.dump(mIndent);
   }
   catch (std::exception& e)
@@ -2941,7 +3081,7 @@ std::string newModel()
   {
     ordered_json modelInfo;
     modelInfo["status"] = "error";
-    modelInfo["messages"] = getMessages();
+    modelInfo["messages"] = keptMessages();
     return modelInfo.dump(mIndent);
   }
   catch (std::exception& e)
@@ -3027,18 +3167,33 @@ std::string convertToIrreversible()
   }
 
   CCopasiMessage::clearDeque();
+
+  // the conversion is a model change: rebase the reset snapshots as
+  // applyModelChanges does. The reactions it creates have new names (e.g.
+  // "v1 (forward)"), which also tells them apart from deleted reactions whose
+  // address they may reuse.
+  auto resetReference = captureResetReference(pModel);
+  std::set<std::string> reactionsBefore;
+  for (const auto& reaction : pModel->getReactions())
+    reactionsBefore.insert(reaction.getObjectName());
+
   bool result = pModel->convert2NonReversible();
 
   pModel->forceCompile(NULL);
 
+  for (const auto& reaction : pModel->getReactions())
+    if (reactionsBefore.count(reaction.getObjectName()) == 0)
+      resetReference.created.insert(&reaction);
+
   clearLists();
-  loadCommon();
+  pModel->applyInitialValues();
+  rebaseResetSnapshots(pModel, resetReference);
 
   if (!result)
   {
     ordered_json modelInfo;
     modelInfo["status"] = "error";
-    modelInfo["messages"] = getMessages();
+    modelInfo["messages"] = keptMessages();
     return modelInfo.dump(mIndent);
   }
 
@@ -4526,13 +4681,13 @@ std::string runTimeCourse(ordered_json& yaml, const double* pStartTime, CTraject
     label = std::make_unique<InitialTimeLabel>(*pStartTime);
 
   if (!task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr))
-    return getMessages(pos, "No Output");
+    return keptMessages(pos, "No Output");
 
   if (!task->process(true))
-    return getMessages(pos, "No Output");
+    return keptMessages(pos, "No Output");
 
   if (!task->restore())
-    return getMessages(pos, "No Output");
+    return keptMessages(pos, "No Output");
 
   mSimulationRecorded = true;
   return {};
@@ -4554,7 +4709,7 @@ std::string simulateLabelledJSON(ordered_json& yaml, bool includeData, const dou
   }
   catch (CCopasiException& e)
   {
-    return jsonError(getMessages(0, "No Output"));
+    return jsonError(keptMessages(0, "No Output"));
   }
   catch (std::exception& e)
   {
@@ -5917,6 +6072,8 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
 
   emscripten::function("getIndent", &getIndent);
   emscripten::function("setIndent", &setIndent);
+  emscripten::function("getPreserve", &getPreserve);
+  emscripten::function("setPreserve", &setPreserve);
 
 }
 #endif

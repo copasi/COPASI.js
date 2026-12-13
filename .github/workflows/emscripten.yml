@@ -244,3 +244,38 @@ jobs:
           retry=true
         done
   
+
+  release-assets:
+    # Attaches the archives for script tags and direct downloads (web with
+    # wasm, web single file, node) to the GitHub release.
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: copasijs-web
+        path: copasijs-web
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: copasijs-web-single
+        path: copasijs-web-single
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: copasijs-node
+        path: copasijs-node
+
+    - name: Attach archives to the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+      run: |
+        for name in copasijs-web copasijs-web-single copasijs-node; do
+          (cd "$name" && zip -r "../$name.zip" .)
+        done
+        gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+          copasijs-web.zip copasijs-web-single.zip copasijs-node.zip

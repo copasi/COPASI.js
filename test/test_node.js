@@ -364,6 +364,12 @@ test('reset and resetAll after applyModelChanges', async () => {
     instance.resetAll();
     assert.equal(instance.getValue('(v1).k1'), 1);
 
+    // convertToIrreversible is a model change: reset still returns to the initial values
+    instance.simulateEx2D(0, 10, 2);
+    assert.equal(instance.convertToIrreversible().status, 'success');
+    instance.reset();
+    assert.equal(instance.simulateEx2D(0, 10, 2)[0][1], 0);
+
     // a loaded model: a changed initial value is the new reference, also after a run
     const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
     assert.equal(instance.loadModel(data).status, 'success');
@@ -377,6 +383,55 @@ test('reset and resetAll after applyModelChanges', async () => {
     assert.equal(instance.getValue('X'), 1);
 
     instance.destroy();
+});
+
+test('errors of a failed 2D run are readable with getMessages', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+
+    instance.newModel();
+    instance.applyModelChanges({
+        compartments: [{ op: 'create', name: 'cell', size: 1 }],
+        species: [
+            { op: 'create', name: 'X0', compartment: 'cell', initial_concentration: 10, type: 'fixed' },
+            { op: 'create', name: 'S1', compartment: 'cell', initial_concentration: 0 },
+        ],
+        reactions: [
+            { op: 'create', name: 'v1', scheme: 'X0 = S1', local_parameters: [{ name: 'k1', value: 1 }, { name: 'k2', value: 0.5 }] },
+        ],
+    });
+    // stochastic simulation needs irreversible reactions
+    instance.setMethod(instance.TaskNames.TimeCourse, instance.TC.DIRECT_METHOD);
+    assert.deepEqual(instance.simulateEx2D(0, 10, 3), []);
+    assert.match(instance.getMessages(), /reversible/);
+
+    instance.destroy();
+});
+
+test('preserve decides what a compartment size change keeps', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    const initialX = () => instance.modelInfo.species.find((s) => s.name === 'X').initial_concentration;
+
+    try {
+        assert.equal(instance.preserve, 'concentration');
+        instance.preserve = 'volume';  // ignored
+        assert.equal(instance.preserve, 'concentration');
+
+        assert.equal(instance.loadModel(data).status, 'success');
+        const x0 = initialX();
+        instance.applyModelChanges({ compartments: [{ name: 'compartment', size: 2 }] });
+        assert.equal(initialX(), x0);
+
+        instance.preserve = 'particle_number';
+        assert.equal(instance.loadModel(data).status, 'success');
+        instance.applyModelChanges({ compartments: [{ name: 'compartment', size: 2 }] });
+        assert.ok(Math.abs(initialX() - x0 / 2) < 1e-9);
+    } finally {
+        instance.preserve = 'concentration';
+        instance.destroy();
+    }
 });
 
 test('loads YeastGlycolysis model', async () => {

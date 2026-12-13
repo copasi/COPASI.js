@@ -1,6 +1,6 @@
 
 INSTALL_PREFIX=dist-web
-export export ENVIRONMENT="web"
+export ENVIRONMENT="web"
 rm -rf $INSTALL_PREFIX
 
 

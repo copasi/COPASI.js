@@ -351,6 +351,7 @@ export default class COPASI {
     readonly correlationMatrix: object;
     readonly fischerInformationMatrix: object;
     indent: number;
+    preserve: "concentration" | "particle_number";
     readonly fitSolution: object;
     get fitItems(): FitItem[];
     set fitItems(value: FitItem[] | string);

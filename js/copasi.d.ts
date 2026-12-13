@@ -202,6 +202,13 @@ export interface FitItem extends OptItem {
 }
 
 /** Result of computeFitTrajectory / computeFitSteadyState. */
+export interface ValidationSettings {
+    /** 0 to 1 */
+    weight: number;
+    /** validation failures after which the fit stops */
+    threshold: number;
+}
+
 export interface FitExperimentResult {
     name: string;
     type: string;
@@ -357,7 +364,8 @@ export default class COPASI {
     readonly experimentNames: string[];
     readonly experimentDefinitions: object;
     
-    getCurrentFit(computeCurrentSolution?: boolean): object;
+    /** empty if no solution is available (computeCurrentSolution false and no fit yet) */
+    getCurrentFit(computeCurrentSolution?: boolean): FitExperimentResult[];
     computeCurrentFitSolution(): boolean;
     /** null if the experiment does not exist or could not be simulated */
     computeFitTrajectory(experimentName: string): FitExperimentResult | null;
@@ -371,6 +379,22 @@ export default class COPASI {
     getExperimentData(experimentName: string, includeIndependent?: boolean): number[][];
     /** rows in the column layout of the experiment's mapping; writes fileName */
     setExperimentData(experimentName: string, fileName: string, data: number[][]): boolean;
+
+    /** validation experiments (the cross validation set): the experiment API above */
+    readonly validationNames: string[];
+    readonly validationDefinitions: object[];
+    /** experiment definition plus weight and threshold of the validation set; null if unknown */
+    getValidationDefinition(experimentName: string): object | null;
+    setValidationDefinition(experimentName: string, definition: object | string): boolean;
+    setValidationFilename(experimentName: string, fileName: string): boolean;
+    getValidationData(experimentName: string, includeIndependent?: boolean): number[][];
+    setValidationData(experimentName: string, fileName: string, data: number[][]): boolean;
+    readonly validationSettings: ValidationSettings;
+    setValidationSettings(settings: Partial<ValidationSettings> | string): boolean;
+    computeValidationTrajectory(experimentName: string): FitExperimentResult | null;
+    computeValidationSteadyState(experimentName: string): FitExperimentResult | null;
+    /** empty if no solution is available (computeCurrentSolution false and no fit yet) */
+    getCurrentValidationFit(computeCurrentSolution?: boolean): FitExperimentResult[];
 
     convertToIrreversible(): object;
 

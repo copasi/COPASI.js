@@ -1399,13 +1399,13 @@ class COPASI {
      * @param {string} experimentName the name of the experiment to set the definition for
      * @param {object|string} experimentDefinition the definition as object or JSON string,
      *        in the same format as {@link COPASI#getExperimentDefinition}
-     * @returns {boolean} true if successful
+     * @returns {boolean} true if the experiment data could be read with the
+     *          new definition; false for an unknown experiment or an invalid
+     *          definition (nothing set), or if the data cannot be read (the
+     *          definition is set, e.g. rows not in the current file)
      */
     setExperimentDefinition(experimentName, experimentDefinition) {
-        if (typeof experimentDefinition !== 'string') {
-            experimentDefinition = JSON.stringify(experimentDefinition);
-        }
-        return this.Module.setExperimentDefinition(experimentName, experimentDefinition);
+        return this.Module.setExperimentDefinition(experimentName, this._toJson(experimentDefinition));
     }
 
     /**
@@ -1456,7 +1456,9 @@ class COPASI {
      *
      * @param {string} experimentName the name of the experiment to set the filename for
      * @param {string} experimentFilename the name of the file to use
-     * @returns {boolean} true if successful
+     * @returns {boolean} true if the experiment data could be read from the
+     *          file; false for an unknown experiment, a missing file, or data
+     *          that cannot be read (the file name is set in that case)
      */
     setExperimentFilename(experimentName, experimentFilename) {
         return this.Module.setExperimentFilename(experimentName, experimentFilename);
@@ -1468,7 +1470,9 @@ class COPASI {
      * @param {boolean} [computeCurrentSolution=true] if true, the current
      *        parameter estimation values are applied to the model first so that
      *        subsequent experiment simulations use the current parameter values
-     * @returns {object} the current fit for each experiment
+     * @returns {object[]} the current fit for each experiment; empty if no
+     *          solution is available (`computeCurrentSolution` is false and
+     *          there was no fit or {@link COPASI#computeCurrentFitSolution} yet)
      */
     getCurrentFit(computeCurrentSolution = true) {
         return JSON.parse(this.Module.getCurrentFit(computeCurrentSolution));
@@ -1551,6 +1555,161 @@ class COPASI {
      * @returns {boolean} true if successful
      */
     setExperimentData(experimentName, fileName, data) {
+        return this._withRows(data, (rows) => this.Module.setExperimentData(experimentName, fileName, rows));
+    }
+
+    /**
+     * Names of all validation experiments (the cross validation set of the
+     * parameter estimation).
+     * @type {string[]}
+     */
+    get validationNames() {
+        return this._vectorToArray(this.Module.getValidationNames());
+    }
+
+    /**
+     * Definitions of all validation experiments, see
+     * {@link COPASI#getValidationDefinition}.
+     * @type {object[]}
+     */
+    get validationDefinitions() {
+        return JSON.parse(this.Module.getValidationDefinitions());
+    }
+
+    /**
+     * Returns the definition of a validation experiment: the format of
+     * {@link COPASI#getExperimentDefinition}, plus `weight` and `threshold` of
+     * the validation set (the same in every validation definition).
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @returns {object|null} the definition, or null if there is no such
+     *          validation experiment
+     */
+    getValidationDefinition(experimentName) {
+        return JSON.parse(this.Module.getValidationDefinition(experimentName));
+    }
+
+    /**
+     * Sets the definition of a validation experiment, in the format of
+     * {@link COPASI#setExperimentDefinition}. The optional `weight` and
+     * `threshold` change the settings of the validation set.
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @param {object|string} definition the definition as object or JSON string
+     * @returns {boolean} true if the data could be read with the new
+     *          definition (see {@link COPASI#setExperimentDefinition})
+     */
+    setValidationDefinition(experimentName, definition) {
+        return this.Module.setValidationDefinition(experimentName, this._toJson(definition));
+    }
+
+    /**
+     * Sets the data filename of a validation experiment. The file has to exist.
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @param {string} fileName the name of the file to use
+     * @returns {boolean} true if the data could be read from the file (see
+     *          {@link COPASI#setExperimentFilename})
+     */
+    setValidationFilename(experimentName, fileName) {
+        return this.Module.setValidationFilename(experimentName, fileName);
+    }
+
+    /**
+     * Returns the data of a validation experiment, in the format of
+     * {@link COPASI#getExperimentData}.
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @param {boolean} [includeIndependent=true] whether to include the
+     *        independent columns
+     * @returns {number[][]} one array per data row; empty if there is no such
+     *          validation experiment
+     */
+    getValidationData(experimentName, includeIndependent = true) {
+        return this._vector2dToArray(this.Module.getValidationData(experimentName, includeIndependent));
+    }
+
+    /**
+     * Replaces the data of a validation experiment, as
+     * {@link COPASI#setExperimentData} does for experiments.
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @param {string} fileName the file to write (in the WASM file system)
+     * @param {number[][]} data the rows in the column layout of the mapping;
+     *        must not be empty
+     * @returns {boolean} true if successful
+     */
+    setValidationData(experimentName, fileName, data) {
+        return this._withRows(data, (rows) => this.Module.setValidationData(experimentName, fileName, rows));
+    }
+
+    /**
+     * Settings of the validation set: `{ weight, threshold }`. The weight
+     * (0 to 1) scales the validation objective; the threshold is the number of
+     * validation failures after which the fit stops.
+     * @type {{weight: number, threshold: number}}
+     */
+    get validationSettings() {
+        return JSON.parse(this.Module.getValidationSettings());
+    }
+
+    /**
+     * Sets the settings of the validation set; both keys are optional.
+     *
+     * @param {object|string} settings `{ weight, threshold }` as object or JSON
+     *        string; weight from 0 to 1, threshold an unsigned integer
+     * @returns {boolean} true if successful
+     */
+    setValidationSettings(settings) {
+        return this.Module.setValidationSettings(this._toJson(settings));
+    }
+
+    /**
+     * Simulates a time-course validation experiment with the current model
+     * state, see {@link COPASI#computeFitTrajectory}.
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @returns {object|null} the result, or null if there is no such
+     *          validation experiment
+     */
+    computeValidationTrajectory(experimentName) {
+        return this._parseOrNull(this.Module.computeValidationTrajectory(experimentName));
+    }
+
+    /**
+     * Computes the steady state for a steady-state validation experiment, see
+     * {@link COPASI#computeFitSteadyState}.
+     *
+     * @param {string} experimentName the name of the validation experiment
+     * @returns {object|null} the result, or null if there is no such
+     *          validation experiment
+     */
+    computeValidationSteadyState(experimentName) {
+        return this._parseOrNull(this.Module.computeValidationSteadyState(experimentName));
+    }
+
+    /**
+     * Returns the current fit of each validation experiment, as
+     * {@link COPASI#getCurrentFit} does for the experiments.
+     *
+     * @param {boolean} [computeCurrentSolution=true] if true, the current
+     *        parameter estimation values are applied to the model first
+     * @returns {object[]} the current fit for each validation experiment;
+     *          empty if no solution is available
+     */
+    getCurrentValidationFit(computeCurrentSolution = true) {
+        return JSON.parse(this.Module.getCurrentValidationFit(computeCurrentSolution));
+    }
+
+    /**
+     * Converts rows to a WASM DoubleVectorVector, calls fn with it and frees
+     * it afterwards.
+     * @private
+     * @param {number[][]} data the rows
+     * @param {function(object): *} fn called with the WASM rows
+     * @returns {*} the result of fn
+     */
+    _withRows(data, fn) {
         var rows = new this.Module.DoubleVectorVector();
         try {
             data.forEach((row) => {
@@ -1562,10 +1721,21 @@ class COPASI {
                     vector.delete();
                 }
             });
-            return this.Module.setExperimentData(experimentName, fileName, rows);
+            return fn(rows);
         } finally {
             rows.delete();
         }
+    }
+
+    /**
+     * Returns a JSON string: strings are passed through, other values are
+     * stringified.
+     * @private
+     * @param {object|string} value
+     * @returns {string}
+     */
+    _toJson(value) {
+        return typeof value === 'string' ? value : JSON.stringify(value);
     }
 
     /**

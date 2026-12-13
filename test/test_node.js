@@ -249,6 +249,91 @@ test('fit helpers and experiment data for LM-test1 example', async () => {
     instance.destroy();
 });
 
+test('validation data for LM-test1-validation example', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+
+    // LM-test1-validation.cps is LM-test1.cps with Experiment_4 moved from
+    // the experiments into the validation set
+    assert.equal(instance.loadExample('/LM-test1.cps').status, 'success');
+    const experiment4 = instance.getExperimentData('Experiment_4');
+    assert.equal(experiment4.length, 100);
+    assert.deepEqual(instance.validationNames, []);
+    assert.deepEqual(instance.validationDefinitions, []);
+
+    assert.equal(instance.loadExample('/LM-test1-validation.cps').status, 'success');
+    const name = 'Experiment_4';
+
+    // no fit yet: no solution
+    assert.deepEqual(instance.getCurrentFit(false), []);
+    assert.deepEqual(instance.getCurrentValidationFit(false), []);
+
+    // names, definitions, settings
+    assert.deepEqual(instance.validationNames, [name]);
+    assert.equal(instance.experimentNames.length, 4);
+    const definition = instance.getValidationDefinition(name);
+    assert.equal(definition.first_row, 405);
+    assert.equal(definition.last_row, 504);
+    assert.equal(definition.weight, 1);
+    assert.equal(definition.threshold, 5);
+    assert.deepEqual(instance.validationDefinitions, [definition]);
+    assert.equal(instance.getValidationDefinition('Experiment'), null);
+    assert.deepEqual(instance.validationSettings, { weight: 1, threshold: 5 });
+    assert.equal(instance.setValidationSettings({ weight: 0.25 }), true);
+    assert.equal(instance.setValidationSettings('{"threshold": 7}'), true);
+    assert.deepEqual(instance.validationSettings, { weight: 0.25, threshold: 7 });
+    assert.equal(instance.setValidationSettings({ weight: 2 }), false);
+
+    // data, and a round trip in the file layout of the mapping
+    assert.deepEqual(instance.getValidationData(name), experiment4);
+    assert.equal(instance.getValidationData(name, false)[0].length, 2);
+    assert.deepEqual(instance.getValidationData('Experiment'), []);
+    const mapping = definition.mapping;
+    const column = (role) => mapping.findIndex((entry) => entry.role === role);
+    const [time, dependent, independent] = [column('Time'), column('dependent'), column('independent')];
+    const expected = experiment4.slice(0, 10).map((row) => row.slice());
+    expected[3][1] = 0.12345678901234567;
+    const fileRows = expected.map((row) => {
+        const fileRow = new Array(mapping.length).fill(0);
+        fileRow[time] = row[0];
+        fileRow[dependent] = row[1];
+        fileRow[independent] = row[2];
+        return fileRow;
+    });
+    assert.equal(instance.setValidationData(name, '/set-validation-data.txt', fileRows), true);
+    assert.deepEqual(instance.getValidationData(name), expected);
+    assert.equal(instance.setValidationData(name, '/set-validation-data.txt', []), false);
+
+    // back to the original rows of the data file, through the definition
+    const restored = { ...instance.getValidationDefinition(name), first_row: 405, last_row: 504, weight: 0.5 };
+    // the 10-row file is still in use: the definition is set, reading fails
+    assert.equal(instance.setValidationDefinition(name, restored), false);
+    assert.equal(instance.getValidationDefinition(name).first_row, 405);
+    assert.equal(instance.setValidationFilename(name, '/mmspect3.txt'), true);
+    assert.deepEqual(instance.getValidationData(name), experiment4);
+    assert.equal(instance.validationSettings.weight, 0.5);
+
+    // fit of the validation experiment
+    assert.equal(instance.computeCurrentFitSolution(), true);
+    const trajectory = instance.computeValidationTrajectory(name);
+    assert.equal(trajectory.name, name);
+    assert.deepEqual(trajectory.exp_data, instance.getValidationData(name, false));
+    assert.equal(trajectory.simulated_data.length, 100);
+    assert.equal(instance.computeValidationTrajectory('Experiment'), null);
+    assert.equal(instance.computeValidationSteadyState('does-not-exist'), null);
+    assert.equal(instance.computeFitTrajectory(name), null);
+
+    assert.equal(instance.runParameterEstimation(true), true);
+    for (const fit of [instance.getCurrentValidationFit(false), instance.getCurrentValidationFit(true)]) {
+        assert.equal(fit.length, 1);
+        assert.equal(fit[0].name, name);
+        assert.equal(fit[0].simulated_data.length, fit[0].exp_data.length);
+    }
+    assert.equal(instance.getCurrentFit(false).length, 4);
+
+    instance.destroy();
+});
+
 test('loads YeastGlycolysis model', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

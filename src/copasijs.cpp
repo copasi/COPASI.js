@@ -4030,6 +4030,9 @@ bool runParameterEstimation(bool useInitialValues)
   auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
   auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
 
+  // the fit refuses to initialize while any error is queued, also one left
+  // by an earlier, unrelated call (e.g. reading experiment data)
+  CCopasiMessage::clearDeque();
   if (!task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr))
     return false;
 
@@ -4563,78 +4566,93 @@ nlohmann::ordered_json _getExperimentDefinition(const CExperiment* exp)
   return yaml;
 }
 
+// The experiments of the fit problem and its validation experiments (the
+// cross validation set) share one implementation: every function below takes
+// the set, and the public functions only choose it.
+static CExperimentSet* getExperimentSet(bool validation)
+{
+  auto* problem = getFitProblem();
+  if (!problem)
+    return nullptr;
+  if (validation)
+    return &problem->getCrossValidationSet();
+  return &problem->getExperimentSet();
+}
+
+// The validation set also holds its weight and threshold parameters, so its
+// size() is larger than its experiment count and a parameter index is not an
+// experiment index: look experiments up by name and count them with
+// getExperimentCount().
+static CExperiment* findExperiment(CExperimentSet* expSet, const std::string& experimentName)
+{
+  if (!expSet)
+    return nullptr;
+  return expSet->getExperiment(experimentName);
+}
+
+static CExperiment* findExperiment(bool validation, const std::string& experimentName)
+{
+  ensureModel();
+  return findExperiment(getExperimentSet(validation), experimentName);
+}
+
+// the definition of an experiment; validation experiments also carry the
+// weight and threshold of the validation set
+static ordered_json definitionOf(const CExperimentSet* expSet, const CExperiment* exp)
+{
+  auto yaml = _getExperimentDefinition(exp);
+  auto* validationSet = dynamic_cast<const CCrossValidationSet*>(expSet);
+  if (exp && validationSet)
+  {
+    yaml["weight"] = validationSet->getWeight();
+    yaml["threshold"] = validationSet->getThreshold();
+  }
+  return yaml;
+}
+
 nlohmann::ordered_json _getExperimentDefinition(const std::string& experimentName)
 {
   ensureModel();
-
-  ordered_json yaml;
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
-    return yaml;
-
-  auto& expSet = problem->getExperimentSet();
-  auto index = expSet.getIndex(experimentName);
-  if (index == C_INVALID_INDEX)
-    return yaml;
-
-  return _getExperimentDefinition(expSet.getExperiment(index));
+  return _getExperimentDefinition(findExperiment(false, experimentName));
 }
 
-std::vector<std::string> getExperimentNames()
+static std::vector<std::string> experimentNamesOf(bool validation)
 {
   ensureModel();
   std::vector<std::string> names;
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
+  auto* expSet = getExperimentSet(validation);
+  if (!expSet)
     return names;
 
-  auto& expSet = problem->getExperimentSet();
-  for (size_t i = 0; i < expSet.size(); ++i)
-  {
-    names.push_back(expSet.getExperiment(i)->getObjectName());
-  }
+  for (size_t i = 0; i < expSet->getExperimentCount(); ++i)
+    names.push_back(expSet->getExperiment(i)->getObjectName());
   return names;
 }
 
-std::string getExperimentDefinition(const std::string& experimentName)
+static std::string experimentDefinitionOf(bool validation, const std::string& experimentName)
 {
-  return _getExperimentDefinition(experimentName).dump(mIndent);
+  ensureModel();
+  auto* expSet = getExperimentSet(validation);
+  return definitionOf(expSet, findExperiment(expSet, experimentName)).dump(mIndent);
 }
 
-std::string getExperimentDefinitions()
+static std::string experimentDefinitionsOf(bool validation)
 {
   ensureModel();
   ordered_json yaml = ordered_json::array();
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
+  auto* expSet = getExperimentSet(validation);
+  if (!expSet)
     return yaml.dump(mIndent);
 
-  auto& expSet = problem->getExperimentSet();
-  for (size_t i = 0; i < expSet.size(); ++i)
-  {
-    yaml.push_back(_getExperimentDefinition(expSet.getExperiment(i)));
-  }
+  for (size_t i = 0; i < expSet->getExperimentCount(); ++i)
+    yaml.push_back(definitionOf(expSet, expSet->getExperiment(i)));
   return yaml.dump(mIndent);
 }
 
-std::vector<std::vector<double>> getExperimentData(const std::string& experimentName, bool includeIndependent/* = true*/)
+// rows of time (if any), dependent and (optionally) independent values
+static std::vector<std::vector<double>> experimentRows(const CExperiment* exp, bool includeIndependent)
 {
-  ensureModel();
   std::vector<std::vector<double>> data;
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
-    return data;
-
-  auto& expSet = problem->getExperimentSet();
-  auto index = expSet.getIndex(experimentName);
-  if (index == C_INVALID_INDEX)
-    return data;
-
-  auto* exp = expSet.getExperiment(index);
   if (!exp)
     return data;
 
@@ -4661,22 +4679,13 @@ std::vector<std::vector<double>> getExperimentData(const std::string& experiment
   return data;
 }
 
-bool setExperimentData(const std::string& experimentName,
+static bool setExperimentDataOf(bool validation, const std::string& experimentName,
   const std::string& fileName,
   const std::vector<std::vector<double>>& data)
 {
   ensureModel();
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
-    return false;
-
-  auto& expSet = problem->getExperimentSet();
-  auto index = expSet.getIndex(experimentName);
-  if (index == C_INVALID_INDEX)
-    return false;
-
-  auto* exp = expSet.getExperiment(index);
+  auto* expSet = getExperimentSet(validation);
+  auto* exp = findExperiment(expSet, experimentName);
   if (!exp || data.empty())
     return false;
 
@@ -4721,10 +4730,10 @@ bool setExperimentData(const std::string& experimentName,
   exp->setLastRow((unsigned C_INT32) data.size() + (hasHeader ? 1 : 0));
 
   // re-read the data, as setExperimentFilename does
-  return expSet.compile(&(pDataModel->getModel()->getMathContainer()));
+  return expSet->compile(&(pDataModel->getModel()->getMathContainer()));
 }
 
-bool setExperimentFilename(const std::string& experimentName, const std::string& fileName)
+static bool setExperimentFilenameOf(bool validation, const std::string& experimentName, const std::string& fileName)
 {
   ensureModel();
 
@@ -4732,25 +4741,16 @@ bool setExperimentFilename(const std::string& experimentName, const std::string&
   if (!CDirEntry::exist(fileName))
     return false;
 
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
-    return false;
-
-  auto& expSet = problem->getExperimentSet();
-  auto index = expSet.getIndex(experimentName);
-  if (index == C_INVALID_INDEX)
-    return false;
-
-  auto* exp = expSet.getExperiment(index);
+  auto* expSet = getExperimentSet(validation);
+  auto* exp = findExperiment(expSet, experimentName);
   if (!exp)
     return false;
 
   exp->setFileName(fileName);
 
-  expSet.compile(&(pDataModel->getModel()->getMathContainer()));
-
-  return true;
+  // false if the data cannot be read (rows missing in the file, wrong layout);
+  // the file name stays set
+  return expSet->compile(&(pDataModel->getModel()->getMathContainer()));
 }
 
 static bool tryGetExperimentWeightType(const std::string& weightMethodName, CExperiment::WeightMethod& method)
@@ -4766,21 +4766,37 @@ static bool tryGetExperimentWeightType(const std::string& weightMethodName, CExp
   return false;
 }
 
-bool setExperimentDefinition(const std::string& experimentName, const std::string& definition)
+// Sets weight and threshold of the validation set from the optional keys
+// "weight" (0 to 1) and "threshold" (unsigned). Returns false for a wrong type
+// or value.
+static bool applyValidationSettings(CCrossValidationSet& validationSet, const ordered_json& yaml)
+{
+  auto weight = yaml.find("weight");
+  if (weight != yaml.end())
+  {
+    // COPASI clamps the weight to [0, 1]; reject other values instead
+    if (!weight->is_number() || weight->get<double>() < 0 || weight->get<double>() > 1)
+      return false;
+    validationSet.setWeight(weight->get<double>());
+  }
+
+  auto threshold = yaml.find("threshold");
+  if (threshold != yaml.end())
+  {
+    if (!threshold->is_number_unsigned())
+      return false;
+    validationSet.setThreshold(threshold->get<unsigned C_INT32>());
+  }
+  return true;
+}
+
+static bool setExperimentDefinitionOf(bool validation, const std::string& experimentName, const std::string& definition)
 {
   ensureModel();
-
-  auto* task = getTaskPtr<CFitTask>("Parameter Estimation");
-  auto* problem = task ? dynamic_cast<CFitProblem*>(task->getProblem()) : nullptr;
-  if (!task || !problem)
+  auto* expSet = getExperimentSet(validation);
+  auto* exp = findExperiment(expSet, experimentName);
+  if (!exp)
     return false;
-
-  auto& expSet = problem->getExperimentSet();
-  auto index = expSet.getIndex(experimentName);
-  if (index == C_INVALID_INDEX)
-    return false;
-
-  auto* exp = expSet.getExperiment(index);
 
   try
   {
@@ -4789,15 +4805,28 @@ bool setExperimentDefinition(const std::string& experimentName, const std::strin
     if (!yaml.contains("weight_method") || !yaml["weight_method"].is_string()
       || !tryGetExperimentWeightType(yaml["weight_method"].get<std::string>(), weightMethod))
       return false;
+    const auto firstRow = yaml["first_row"].get<unsigned C_INT32>();
+    const auto lastRow = yaml["last_row"].get<unsigned C_INT32>();
+    if (firstRow > lastRow)
+      return false;
+    auto* validationSet = dynamic_cast<CCrossValidationSet*>(expSet);
+    if (validationSet && !applyValidationSettings(*validationSet, yaml))
+      return false;
     exp->setFileName(yaml["filename"].get<std::string>());
     exp->setSeparator(yaml["separator"].get<std::string>());
     exp->setWeightMethod(weightMethod);
-    exp->setFirstRow(yaml["first_row"].get<int>());
-    exp->setLastRow(yaml["last_row"].get<int>());
+    // COPASI rejects a first row after the current last row (and a last row
+    // before the current first row), so set them in an order that works
+    const bool rowsSet = firstRow > exp->getLastRow()
+      ? exp->setLastRow(lastRow) && exp->setFirstRow(firstRow)
+      : exp->setFirstRow(firstRow) && exp->setLastRow(lastRow);
+    if (!rowsSet)
+      return false;
     exp->setNormalizeWeightsPerExperiment(yaml["normalize_per_experiment"].get<bool>());
 
-    expSet.compile(&(pDataModel->getModel()->getMathContainer()));
-    return true;
+    // false if the data cannot be read with the new definition; the
+    // definition stays set (e.g. to change the file name next)
+    return expSet->compile(&(pDataModel->getModel()->getMathContainer()));
   }
   catch (const std::exception&)
   {
@@ -4805,18 +4834,108 @@ bool setExperimentDefinition(const std::string& experimentName, const std::strin
   }
 }
 
-static CExperiment* getExperimentByName(const std::string& experimentName)
+std::vector<std::string> getExperimentNames()
 {
-  auto* problem = getFitProblem();
-  if (!problem)
-    return nullptr;
+  return experimentNamesOf(false);
+}
 
-  auto& expSet = problem->getExperimentSet();
-  auto index = expSet.getIndex(experimentName);
-  if (index == C_INVALID_INDEX)
-    return nullptr;
+std::string getExperimentDefinition(const std::string& experimentName)
+{
+  return experimentDefinitionOf(false, experimentName);
+}
 
-  return expSet.getExperiment(index);
+std::string getExperimentDefinitions()
+{
+  return experimentDefinitionsOf(false);
+}
+
+std::vector<std::vector<double>> getExperimentData(const std::string& experimentName, bool includeIndependent/* = true*/)
+{
+  return experimentRows(findExperiment(false, experimentName), includeIndependent);
+}
+
+bool setExperimentData(const std::string& experimentName,
+  const std::string& fileName,
+  const std::vector<std::vector<double>>& data)
+{
+  return setExperimentDataOf(false, experimentName, fileName, data);
+}
+
+bool setExperimentFilename(const std::string& experimentName, const std::string& fileName)
+{
+  return setExperimentFilenameOf(false, experimentName, fileName);
+}
+
+bool setExperimentDefinition(const std::string& experimentName, const std::string& definition)
+{
+  return setExperimentDefinitionOf(false, experimentName, definition);
+}
+
+std::vector<std::string> getValidationNames()
+{
+  return experimentNamesOf(true);
+}
+
+std::string getValidationDefinition(const std::string& experimentName)
+{
+  return experimentDefinitionOf(true, experimentName);
+}
+
+std::string getValidationDefinitions()
+{
+  return experimentDefinitionsOf(true);
+}
+
+std::vector<std::vector<double>> getValidationData(const std::string& experimentName, bool includeIndependent/* = true*/)
+{
+  return experimentRows(findExperiment(true, experimentName), includeIndependent);
+}
+
+bool setValidationData(const std::string& experimentName,
+  const std::string& fileName,
+  const std::vector<std::vector<double>>& data)
+{
+  return setExperimentDataOf(true, experimentName, fileName, data);
+}
+
+bool setValidationFilename(const std::string& experimentName, const std::string& fileName)
+{
+  return setExperimentFilenameOf(true, experimentName, fileName);
+}
+
+bool setValidationDefinition(const std::string& experimentName, const std::string& definition)
+{
+  return setExperimentDefinitionOf(true, experimentName, definition);
+}
+
+std::string getValidationSettings()
+{
+  ensureModel();
+  ordered_json yaml = ordered_json::object();
+  auto* validationSet = dynamic_cast<CCrossValidationSet*>(getExperimentSet(true));
+  if (validationSet)
+  {
+    yaml["weight"] = validationSet->getWeight();
+    yaml["threshold"] = validationSet->getThreshold();
+  }
+  return yaml.dump(mIndent);
+}
+
+bool setValidationSettings(const std::string& settings)
+{
+  ensureModel();
+  auto* validationSet = dynamic_cast<CCrossValidationSet*>(getExperimentSet(true));
+  if (!validationSet)
+    return false;
+  try
+  {
+    auto yaml = ordered_json::parse(settings);
+    return yaml.is_object() && applyValidationSettings(*validationSet, yaml);
+  }
+  catch (const std::exception&)
+  {
+    return false;
+  }
 }
 
 static nlohmann::json experimentFitBase(CExperiment* exp)
@@ -4827,7 +4946,9 @@ static nlohmann::json experimentFitBase(CExperiment* exp)
 
   expData["name"] = exp->getObjectName();
   expData["type"] = CTaskEnum::TaskName[exp->getExperimentType()];
-  expData["exp_data"] = getExperimentData(exp->getObjectName(), false);
+  // from the experiment itself: a lookup by name would search the experiment
+  // set, also for validation experiments
+  expData["exp_data"] = experimentRows(exp, false);
   return expData;
 }
 
@@ -4846,6 +4967,8 @@ bool computeCurrentFitSolution()
   task->setUpdateModel(true);
 
   bool success = false;
+  // as in runParameterEstimation: an earlier error would block initialize
+  CCopasiMessage::clearDeque();
   if (task->initialize(CCopasiTask::OUTPUT_UI, nullptr, nullptr))
   {
     success = task->process(false);
@@ -4916,8 +5039,15 @@ static nlohmann::json _computeFitTrajectory(CExperiment* exp)
 
 std::string computeFitTrajectory(const std::string& experimentName)
 {
-  ensureModel();
-  auto* exp = getExperimentByName(experimentName);
+  auto* exp = findExperiment(false, experimentName);
+  if (!exp)
+    return "";
+  return _computeFitTrajectory(exp).dump(mIndent);
+}
+
+std::string computeValidationTrajectory(const std::string& experimentName)
+{
+  auto* exp = findExperiment(true, experimentName);
   if (!exp)
     return "";
   return _computeFitTrajectory(exp).dump(mIndent);
@@ -4964,29 +5094,49 @@ static nlohmann::json _computeFitSteadyState(CExperiment* exp)
 
 std::string computeFitSteadyState(const std::string& experimentName)
 {
-  ensureModel();
-  auto* exp = getExperimentByName(experimentName);
+  auto* exp = findExperiment(false, experimentName);
   if (!exp)
     return "";
   return _computeFitSteadyState(exp).dump(mIndent);
 }
 
-std::string getCurrentFit(bool computeCurrentSolution /*=true*/)
+std::string computeValidationSteadyState(const std::string& experimentName)
+{
+  auto* exp = findExperiment(true, experimentName);
+  if (!exp)
+    return "";
+  return _computeFitSteadyState(exp).dump(mIndent);
+}
+
+// The current fit of each experiment of the experiment set, or of the
+// validation set. Fit items apply to the experiments (validation experiments)
+// they list, or to all if they list none.
+static std::string currentFitOf(bool validation, bool computeCurrentSolution)
 {
   ensureModel();
   auto* problem = getFitProblem();
   if (!problem)
-    return "";
+    return "[]";
 
   if (computeCurrentSolution && !computeCurrentFitSolution())
-    return "";
+    return "[]";
 
   auto results = nlohmann::json::array();
-  auto& expSet = problem->getExperimentSet();
+  CExperimentSet& expSet = *getExperimentSet(validation);
+  auto itemExperimentCount = [validation](const CFitItem* pItem)
+    { return validation ? pItem->getCrossValidationCount() : pItem->getExperimentCount(); };
+  auto itemExperimentKey = [validation](const CFitItem* pItem, size_t i) -> const std::string&
+    { return validation ? pItem->getCrossValidation(i) : pItem->getExperiment(i); };
   auto& optItems = problem->getOptItemList(false);
 
-  // write values from current solution into optItems
+  // write values from current solution into optItems. Without a solution (no
+  // fit or computeCurrentFitSolution yet) return an empty array rather than
+  // computing one here, which can be costly. COPASI sizes the solution when
+  // it initializes the problem and fills it with NaN until a solution exists.
   auto sols = problem->getSolutionVariables(false);
+  if (sols.size() == 0 || sols.size() != optItems.size()
+      || std::any_of(sols.begin(), sols.end(), [](C_FLOAT64 value) { return std::isnan(value); }))
+    return "[]";
   for (size_t i = 0; i < sols.size() && i < optItems.size(); ++i)
   {
     auto* item = dynamic_cast<CFitItem*>(optItems[i]);
@@ -5019,12 +5169,10 @@ std::string getCurrentFit(bool computeCurrentSolution /*=true*/)
     if (pItem == NULL)
       continue;
 
-    std::string Annotation = pItem->getObjectDisplayName();
-
     // We cannot directly change the container values as multiple parameters
     // may point to the same value.
 
-    imax = pItem->getExperimentCount();
+    imax = itemExperimentCount(pItem);
 
     if (imax == 0)
     {
@@ -5041,12 +5189,10 @@ std::string getCurrentFit(bool computeCurrentSolution /*=true*/)
     }
     else
     {
-      Annotation += "; {" + pItem->getExperiments() + "}";
-
       for (i = 0; i < imax; i++)
       {
-        if ((Index = expSet.keyToIndex(pItem->getExperiment(i))) == C_INVALID_INDEX)
-          return "";
+        if ((Index = expSet.keyToIndex(itemExperimentKey(pItem, i))) == C_INVALID_INDEX)
+          return "[]";
 
         const CObjectInterface* object = pItem->getItemObject();
 
@@ -5069,7 +5215,7 @@ std::string getCurrentFit(bool computeCurrentSolution /*=true*/)
 
   }
 
-  for (size_t i = 0; i < expSet.size(); ++i)
+  for (size_t i = 0; i < expSet.getExperimentCount(); ++i)
   {
     auto* exp = expSet.getExperiment(i);
     if (!exp)
@@ -5108,6 +5254,16 @@ std::string getCurrentFit(bool computeCurrentSolution /*=true*/)
     //pContainer.setCompleteInitialState(CompleteExperimentInitialState);
   }
   return results.dump(mIndent);
+}
+
+std::string getCurrentFit(bool computeCurrentSolution /*=true*/)
+{
+  return currentFitOf(false, computeCurrentSolution);
+}
+
+std::string getCurrentValidationFit(bool computeCurrentSolution /*=true*/)
+{
+  return currentFitOf(true, computeCurrentSolution);
 }
 
 std::string getTaskSettings(const std::string& taskName)
@@ -5583,6 +5739,21 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("computeFitTrajectory", &computeFitTrajectory);
   emscripten::function("computeFitSteadyState", &computeFitSteadyState);
   emscripten::function("getCurrentFit", &getCurrentFit);
+  emscripten::function("getValidationNames", &getValidationNames);
+  emscripten::function("getValidationDefinition", &getValidationDefinition);
+  emscripten::function("getValidationDefinitions", &getValidationDefinitions);
+  emscripten::function("getValidationData", optional_override([](const std::string& experimentName)
+    { return getValidationData(experimentName, true); }));
+  emscripten::function("getValidationData", optional_override([](const std::string& experimentName, bool includeIndependent)
+    { return getValidationData(experimentName, includeIndependent); }));
+  emscripten::function("setValidationData", &setValidationData);
+  emscripten::function("setValidationFilename", &setValidationFilename);
+  emscripten::function("setValidationDefinition", &setValidationDefinition);
+  emscripten::function("getValidationSettings", &getValidationSettings);
+  emscripten::function("setValidationSettings", &setValidationSettings);
+  emscripten::function("computeValidationTrajectory", &computeValidationTrajectory);
+  emscripten::function("computeValidationSteadyState", &computeValidationSteadyState);
+  emscripten::function("getCurrentValidationFit", &getCurrentValidationFit);
   emscripten::function("getFim", &getFim);
   emscripten::function("getCorrelationMatrix", &getCorrelationMatrix);
 

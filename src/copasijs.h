@@ -837,14 +837,63 @@ bool setExperimentData(const std::string& experimentName,
 /// @brief sets the filename of an experiment
 /// @param experimentName the name of the experiment to set the filename for
 /// @param fileName the name of the file to set the filename for (has to exist!)
-/// @return true if successful
+/// @return true if the experiment data could be read from the file; false
+/// for an unknown experiment, a missing file, or data that cannot be read
+/// (the file name is set in that case). Reading covers all experiments of
+/// the set, so a broken experiment elsewhere in the set also gives false.
 bool setExperimentFilename(const std::string& experimentName, const std::string& fileName);
 
 /// @brief sets the definition of an experiment from a json string
 /// @param experimentName the name of the experiment to set the definition for
 /// @param definition the definition as json string
-/// @return true if successful
+/// @return true if the experiment data could be read with the new
+/// definition; false for an unknown experiment or an invalid definition
+/// (nothing set), or for data that cannot be read (the definition is set,
+/// e.g. rows that are not in the current file). Reading covers all
+/// experiments of the set.
 bool setExperimentDefinition(const std::string& experimentName, const std::string& definition);
+
+// Validation experiments (the cross validation set of the parameter
+// estimation): the same functions as for the experiments above, with the same
+// arguments and formats.
+
+/// @brief returns the names of all validation experiments
+std::vector<std::string> getValidationNames();
+
+/// @brief returns the definition of a validation experiment as json string
+///
+/// Same format as getExperimentDefinition, plus "weight" and "threshold" of
+/// the validation set (the same in every validation definition).
+std::string getValidationDefinition(const std::string& experimentName);
+
+/// @brief returns the definitions of all validation experiments as json string
+std::string getValidationDefinitions();
+
+/// @brief returns the data of a validation experiment (see getExperimentData)
+std::vector<std::vector<double>> getValidationData(const std::string& experimentName, bool includeIndependent=true);
+
+/// @brief sets the data of a validation experiment (see setExperimentData)
+bool setValidationData(const std::string& experimentName,
+    const std::string& fileName,
+    const std::vector<std::vector<double>>& data);
+
+/// @brief sets the filename of a validation experiment (has to exist)
+bool setValidationFilename(const std::string& experimentName, const std::string& fileName);
+
+/// @brief sets the definition of a validation experiment from a json string
+///
+/// Same format as setExperimentDefinition; the optional keys "weight" and
+/// "threshold" change the settings of the validation set.
+bool setValidationDefinition(const std::string& experimentName, const std::string& definition);
+
+/// @brief returns the settings of the validation set as json string:
+/// `{"weight": 1, "threshold": 5}` (empty object without a fit problem)
+std::string getValidationSettings();
+
+/// @brief sets the settings of the validation set from a json string with
+/// the optional keys "weight" (0 to 1) and "threshold" (unsigned integer)
+/// @return true if successful
+bool setValidationSettings(const std::string& settings);
 
 /// @brief applies the current parameter estimation values to the model
 ///
@@ -869,8 +918,19 @@ std::string computeFitSteadyState(const std::string& experimentName);
 /// 
 /// This function computes the fit of each experiment against the model 
 ///
-/// @return the current fit as json string
+/// @return the current fit as json array; empty array if no solution is
+/// available (computeCurrentSolution is false and there was no fit or
+/// computeCurrentFitSolution yet, or computing the solution failed)
 std::string getCurrentFit(bool computeCurrentSolution=true);
+
+/// @brief simulates a time-course validation experiment (see computeFitTrajectory)
+std::string computeValidationTrajectory(const std::string& experimentName);
+
+/// @brief computes a steady-state for a validation experiment (see computeFitSteadyState)
+std::string computeValidationSteadyState(const std::string& experimentName);
+
+/// @brief returns the current fit of each validation experiment (see getCurrentFit)
+std::string getCurrentValidationFit(bool computeCurrentSolution=true);
 
 /// @brief returns the settings of a task as json string
 /// @param taskName the name of the task to get

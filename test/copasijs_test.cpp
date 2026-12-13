@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <algorithm>
+#include <functional>
 
 
 class Instance {
@@ -1118,21 +1119,14 @@ TEST_CASE("Test access to data files", "[copasijs][parameter_estimation][data]")
 
 }
 
-TEST_CASE("Set experiment data", "[copasijs][parameter_estimation][data]")
+namespace
 {
-  using nlohmann::ordered_json;
-
-  Instance instance;
-  std::string model = loadFromFile(getTestFile("../example_files/LM-test1.cps"));
-  REQUIRE(!model.empty());
-
-  auto names = getExperimentNames();
-  REQUIRE(!names.empty());
-  const std::string name = names[0];
-
-  // getExperimentData returns time, dependent, independent; the file layout
-  // follows the mapping columns
-  auto definition = ordered_json::parse(getExperimentDefinition(name));
+// Returns a function that turns rows of (time, dependent, independent), as
+// getExperimentData returns them, into the column layout of the data file
+// given by the definition's mapping (LM-test1: one column of each role).
+std::function<std::vector<std::vector<double>>(const std::vector<std::vector<double>>&)>
+fileLayoutOf(const nlohmann::ordered_json& definition)
+{
   const auto& mapping = definition["mapping"];
   int timeColumn = -1, dependentColumn = -1, independentColumn = -1;
   for (int column = 0; column < (int) mapping.size(); ++column)
@@ -1147,11 +1141,7 @@ TEST_CASE("Set experiment data", "[copasijs][parameter_estimation][data]")
   REQUIRE(dependentColumn >= 0);
   REQUIRE(independentColumn >= 0);
 
-  auto original = getExperimentData(name);
-  REQUIRE(original.size() == 100);
-  REQUIRE(original[0].size() == 3);
-
-  auto toFileLayout = [&](const std::vector<std::vector<double>>& rows)
+  return [=](const std::vector<std::vector<double>>& rows)
   {
     std::vector<std::vector<double>> result;
     for (const auto& row : rows)
@@ -1164,6 +1154,28 @@ TEST_CASE("Set experiment data", "[copasijs][parameter_estimation][data]")
     }
     return result;
   };
+}
+}
+
+TEST_CASE("Set experiment data", "[copasijs][parameter_estimation][data]")
+{
+  using nlohmann::ordered_json;
+
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/LM-test1.cps"));
+  REQUIRE(!model.empty());
+
+  auto names = getExperimentNames();
+  REQUIRE(!names.empty());
+  const std::string name = names[0];
+
+  // getExperimentData returns time, dependent, independent; the file layout
+  // follows the mapping columns
+  auto toFileLayout = fileLayoutOf(ordered_json::parse(getExperimentDefinition(name)));
+
+  auto original = getExperimentData(name);
+  REQUIRE(original.size() == 100);
+  REQUIRE(original[0].size() == 3);
 
   // fewer rows, and a value that needs more than 6 significant digits
   std::vector<std::vector<double>> expected(original.begin(), original.begin() + 10);
@@ -1805,8 +1817,186 @@ TEST_CASE("Unresolved selection entries are dropped", "[copasijs][selectionlist]
     REQUIRE(getSelectionList().empty());
 }
 
+TEST_CASE("Validation experiments", "[copasijs][parameter_estimation][validation]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+
+  // LM-test1-validation.cps is LM-test1.cps with Experiment_4 moved from the
+  // experiments into the validation set, so its data is known
+  REQUIRE(!loadFromFile(getTestFile("../example_files/LM-test1.cps")).empty());
+  const auto experiment4 = getExperimentData("Experiment_4");
+  REQUIRE(experiment4.size() == 100);
+
+  // a model without validation experiments
+  REQUIRE(getValidationNames().empty());
+  REQUIRE(ordered_json::parse(getValidationDefinitions()).empty());
+  REQUIRE(getValidationData("Experiment_4").empty());
+  REQUIRE(computeCurrentFitSolution());
+  REQUIRE(ordered_json::parse(getCurrentValidationFit(false)).empty());
+
+  REQUIRE(!loadFromFile(getTestFile("../example_files/LM-test1-validation.cps")).empty());
+  const std::string name = "Experiment_4";
+
+  // no fit yet: no solution, so an empty result instead of an out of range
+  // access (it used to abort)
+  REQUIRE(getCurrentFit(false) == "[]");
+  REQUIRE(getCurrentValidationFit(false) == "[]");
+
+  SECTION("names and definitions")
+  {
+    REQUIRE_THAT(getValidationNames(), Catch::Matchers::Equals(std::vector<std::string>{ name }));
+    auto experiments = getExperimentNames();
+    REQUIRE(experiments.size() == 4);
+    REQUIRE(std::find(experiments.begin(), experiments.end(), name) == experiments.end());
+
+    auto definition = ordered_json::parse(getValidationDefinition(name));
+    REQUIRE(definition["name"] == name);
+    REQUIRE(definition["first_row"] == 405);
+    REQUIRE(definition["last_row"] == 504);
+    REQUIRE(definition["mapping"].size() == 3);
+    REQUIRE(definition["weight"] == 1.0);
+    REQUIRE(definition["threshold"] == 5);
+
+    auto definitions = ordered_json::parse(getValidationDefinitions());
+    REQUIRE(definitions.size() == 1);
+    REQUIRE(definitions[0] == definition);
+
+    // experiment definitions are unchanged: no validation settings
+    REQUIRE(!ordered_json::parse(getExperimentDefinition("Experiment")).contains("weight"));
+
+    // the names of the two sets do not mix
+    REQUIRE(ordered_json::parse(getValidationDefinition("Experiment")).is_null());
+    REQUIRE(ordered_json::parse(getExperimentDefinition(name)).is_null());
+  }
+
+  SECTION("data")
+  {
+    REQUIRE(getValidationData(name) == experiment4);
+    auto dependentOnly = getValidationData(name, false);
+    REQUIRE(dependentOnly.size() == 100);
+    REQUIRE(dependentOnly[0].size() == 2);
+    REQUIRE(getValidationData("Experiment").empty());
+    REQUIRE(getExperimentData(name).empty());
+
+    // round trip in the file layout
+    auto toFileLayout = fileLayoutOf(ordered_json::parse(getValidationDefinition(name)));
+    std::vector<std::vector<double>> expected(experiment4.begin(), experiment4.begin() + 10);
+    expected[3][1] = 0.12345678901234567;
+    const std::string fileName = getTestFile("../example_files/set-validation-data.tmp.txt");
+    REQUIRE(setValidationData(name, fileName, toFileLayout(expected)));
+    REQUIRE(getValidationData(name) == expected);
+    REQUIRE(ordered_json::parse(getValidationDefinition(name))["last_row"] == 10);
+    REQUIRE_FALSE(setValidationData("Experiment", fileName, toFileLayout(expected)));
+    REQUIRE_FALSE(setValidationData(name, fileName, {}));
+
+    // back to the original file
+    REQUIRE_FALSE(setValidationFilename(name, getTestFile("../example_files/does-not-exist.txt")));
+    auto definition = ordered_json::parse(getValidationDefinition(name));
+    definition["first_row"] = 405;
+    definition["last_row"] = 504;
+    // the 10-row file is still in use: the rows are set, reading fails
+    REQUIRE_FALSE(setValidationDefinition(name, definition.dump()));
+    REQUIRE(ordered_json::parse(getValidationDefinition(name))["first_row"] == 405);
+    REQUIRE(setValidationFilename(name, getTestFile("../example_files/mmspect3.txt")));
+    REQUIRE(getValidationData(name) == experiment4);
+    // the failed read left an error in COPASI's queue; it must not block the fit
+    REQUIRE(computeCurrentFitSolution());
+    std::remove(fileName.c_str());
+  }
+
+  SECTION("settings")
+  {
+    REQUIRE(ordered_json::parse(getValidationSettings()) == ordered_json::parse(R"({"weight": 1.0, "threshold": 5})"));
+    REQUIRE(setValidationSettings(R"({"weight": 0.25})"));
+    REQUIRE(setValidationSettings(R"({"threshold": 7})"));
+    REQUIRE(ordered_json::parse(getValidationSettings()) == ordered_json::parse(R"({"weight": 0.25, "threshold": 7})"));
+    REQUIRE_FALSE(setValidationSettings(R"({"weight": "heavy"})"));
+    REQUIRE_FALSE(setValidationSettings(R"({"weight": 1.5})"));
+    REQUIRE_FALSE(setValidationSettings(R"({"threshold": -1})"));
+    REQUIRE_FALSE(setValidationSettings("not json"));
+    REQUIRE_FALSE(setValidationSettings("[]"));
+
+    // through the definition: fewer rows, and the set's settings
+    auto definition = ordered_json::parse(getValidationDefinition(name));
+    REQUIRE(definition["weight"] == 0.25);
+    definition["last_row"] = 454;
+    definition["weight"] = 0.5;
+    definition["threshold"] = 3;
+    REQUIRE(setValidationDefinition(name, definition.dump()));
+    REQUIRE(getValidationData(name).size() == 50);
+    REQUIRE(ordered_json::parse(getValidationSettings()) == ordered_json::parse(R"({"weight": 0.5, "threshold": 3})"));
+    definition["weight"] = -1;
+    REQUIRE_FALSE(setValidationDefinition(name, definition.dump()));
+    definition["weight"] = 0.5;
+    definition["first_row"] = 500;
+    definition["last_row"] = 450;
+    REQUIRE_FALSE(setValidationDefinition(name, definition.dump()));
+    REQUIRE_FALSE(setValidationDefinition("Experiment", definition.dump()));
+  }
+
+  SECTION("fit")
+  {
+    REQUIRE(computeCurrentFitSolution());
+
+    auto trajectory = ordered_json::parse(computeValidationTrajectory(name));
+    REQUIRE(trajectory["name"] == name);
+    // the validation experiment's data, not an experiment's
+    REQUIRE(trajectory["exp_data"].get<std::vector<std::vector<double>>>() == getValidationData(name, false));
+    REQUIRE(trajectory["simulated_data"].size() == 100);
+    REQUIRE(computeValidationTrajectory("Experiment").empty());
+    REQUIRE(computeFitTrajectory(name).empty());
+    REQUIRE(computeValidationSteadyState("does-not-exist").empty());
+
+    auto check = [&](const std::string& fitJson)
+    {
+      auto fit = ordered_json::parse(fitJson);
+      REQUIRE(fit.size() == 1);
+      REQUIRE(fit[0]["name"] == name);
+      REQUIRE(fit[0]["exp_data"].get<std::vector<std::vector<double>>>() == getValidationData(name, false));
+      REQUIRE(fit[0]["simulated_data"].size() == fit[0]["exp_data"].size());
+    };
+    check(getCurrentValidationFit(false));
+    REQUIRE(ordered_json::parse(getCurrentFit(false)).size() == 4);
+
+    // after a fit with the validation set
+    REQUIRE(runParameterEstimation(true));
+    check(getCurrentValidationFit(true));
+  }
+}
+
+#ifdef _MSC_VER
+#include <crtdbg.h>
+#include <cstdio>
+
+// Debug builds of the MSVC runtime show a modal dialog for failed CRT/STL
+// assertions (e.g. "vector subscript out of range") and for abort(). Report
+// them on stderr and end the run instead, so a failure cannot block it.
+static void reportInvalidParameter(const wchar_t* expression, const wchar_t* function,
+  const wchar_t* file, unsigned int line, uintptr_t)
+{
+  std::fwprintf(stderr, L"invalid parameter: %ls in %ls (%ls:%u)\n",
+    expression ? expression : L"?", function ? function : L"?", file ? file : L"?", line);
+  std::abort();
+}
+
+static void reportFailuresOnStderr()
+{
+  for (int type : { _CRT_WARN, _CRT_ERROR, _CRT_ASSERT })
+  {
+    _CrtSetReportMode(type, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+  }
+  _set_invalid_parameter_handler(reportInvalidParameter);
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
+#ifdef _MSC_VER
+  reportFailuresOnStderr();
+#endif
   CRootContainer::init(0, NULL);
 
   int result = Catch::Session().run(argc, argv);
@@ -1815,3 +2005,4 @@ int main(int argc, char *argv[])
 
   return result;
 }
+

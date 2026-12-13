@@ -6,35 +6,27 @@ of SBML/COPASI models.
 Main use of this project is as JavaScript wrapper of the
 simulation API. For that we use Emscripten. 
 
-## Using from node.js
-The API is wrapped in the `copasi.js` file. So after loading the 
-wasm module, you pass the module to the constructor of the COPASI
-class:
+## Install from npm
+
+```bash
+npm install @copasi/copasijs
+```
+
+The package is an ES module. The same import works in Node and with bundlers such as Vite, webpack and Rollup:
 
 ```javascript
-var createApi = require('./copasijs.js');
-var COPASI = require('./copasi.js');
-var fs = require("fs");
+import fs from "node:fs";
+import createCpsModule, { COPASI } from "@copasi/copasijs";
 
-createApi().then((Module) => {
+const copasi = new COPASI(await createCpsModule());
+console.log('Using COPASI: ', copasi.version);
 
-    // instantiate COPASI simulator
-    var instance = new COPASI(Module);
-
-    // check version
-    console.log('Using COPASI: ', instance.version);
-
-    // load a local file using the filesystem 
-    var data = fs.readFileSync(process.argv[2], 'utf8');
-
-    // print model structure
-    console.log(instance.loadModel(data));
-    
-    // simulate the model
-    console.log(instance.simulateEx(0, 10, 11));
-  
-});
+// load a model file and simulate it
+copasi.loadModel(fs.readFileSync("brusselator.cps", "utf8"));
+console.log(copasi.simulateEx(0, 10, 11));
 ```
+
+In a browser, fetch the model and pass its text to `loadModel`.
 
 ## Simulation results as a float matrix
 
@@ -43,8 +35,8 @@ By default, `simulate`, `simulateEx`, and `simulateYaml` return every recorded v
 Pass `includeData` as `false` to skip those numbers. The JSON result still has `status`, `num_variables`, `recorded_steps`, and `titles`. Read the values from `simulationMatrix` instead:
 
 ```javascript
-var result = instance.simulateEx(0, 10, 11, false);
-var matrix = instance.simulationMatrix;
+var result = copasi.simulateEx(0, 10, 11, false);
+var matrix = copasi.simulationMatrix;
 
 // matrix.rows  == result.recorded_steps
 // matrix.cols  == result.num_variables
@@ -59,91 +51,42 @@ console.log(result.titles[1], matrix.data[1]);
 
 The same flag works on `simulate(includeData)` and `simulateYaml(options, includeData)`. Leaving it out, or passing `true`, keeps the original JSON `columns`.
 
+
 ## Download Release
-You could just take one of the release archives directly from the [releases page](https://github.com/copasi/COPASI.js/releases). There are three different kind of archives: 
+Pages without a bundler can take the archives attached to each release on the [releases page](https://github.com/copasi/COPASI.js/releases):
 
-* `copasijs-node.zip` for use with nodejs
-* `copasijs-web-single.zip` that is compiled only to javascript for the WEB environment
-* `copasijs-web.zip` containing js + wasm file
+* `copasijs-web.zip` for the web, `copasijs.js` with `copasijs.wasm`
+* `copasijs-web-single.zip` for the web, with the WebAssembly embedded in `copasijs.js`
+* `copasijs-node.zip` for use with Node (CommonJS)
 
-Alternatively, you can build using the instructions below. 
+Each contains the wrapper class `copasi.js`. In a page:
+
+```html
+<script src="copasijs.js"></script>
+<script src="copasi.js"></script>
+<script>
+  createCpsModule().then((module) => {
+    const copasi = new COPASI(module);
+    console.log(copasi.version);
+  });
+</script>
+```
 
 ### Requirements
 
 The WebAssembly module uses native WebAssembly exception handling. It loads in Chrome and Edge 95+, Firefox 100+, Safari 15.2+, and Node 18+. Older runtimes cannot instantiate it.
 
 ## Emscripten build
-To build from a clone we use the following (ensuring that you first have initialized the [Emscripten sdk](https://emscripten.org/docs/getting_started/downloads.html)): 
-
-### dependencies
-```bash
-
-curl -L -O http://downloads.sourceforge.net/libuuid/libuuid-1.0.3.tar.gz 
-tar -zxf libuuid-1.0.3.tar.gz
-cd libuuid-1.0.3
-emconfigure ./configure --prefix=$PWD/../em-dependencies --disable-dependency-tracking --with-pic --enable-static=yes --enable-shared=no CFLAGS='-fPIC'
-emmake make
-emmake make install
-cd ..
-rm em-dependencies/lib/libuuid.la*
-
-git clone https://github.com/copasi/copasi-dependencies
-# everything linked into COPASI.js must use native WASM exceptions
-export CFLAGS=-fwasm-exceptions CXXFLAGS=-fwasm-exceptions
-emcmake cmake -G Ninja -B em-build-dependencies -S copasi-dependencies \
-  -DCMAKE_INSTALL_PREFIX=em-dependencies \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_UI_DEPS=OFF \
-  -DBUILD_zlib=ON \
-  -DBUILD_archive=OFF \
-  -DBUILD_NativeJIT=OFF \
-  -DBUILD_clapack=ON \
-  -DCMAKE_PREFIX_PATH=em-dependencies
-cmake --build em-build-dependencies --config=Release
-unset CFLAGS CXXFLAGS
-
-git clone https://github.com/copasi/COPASI
-cd COPASI && gitTools/UpdateCopasiVersion --force && cd ..
-cd COPASI && git checkout release/Version-4.43 && cd ..
-
-cp COPASI/copasi/lapack/f2c.h em-dependencies/include 
-cp COPASI/copasi/lapack/blaswrap.h em-dependencies/include
-
-emcmake cmake -G Ninja -B em-build-copasi -S COPASI \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_GUI=OFF \
-  -DENABLE_JIT:BOOL=OFF \
-  -DDATAVALUE_NEEDS_SIZE_T_MEMBERS=1 \
-  -DCOPASI_INSTALL_C_API=ON \
-  -DCMAKE_INSTALL_PREFIX=em-dependencies \
-  -DCOPASI_DEPENDENCY_DIR=em-dependencies \
-  -DCMAKE_PREFIX_PATH=em-dependencies \
-  -DDISABLE_STACK_PROTECTOR=ON \
-  -DF2C_INTEGER=int \
-  -DF2C_LOGICAL=int \
-  -DCOPASI_EMSCRIPTEN_WASM_EXCEPTIONS=ON
-
-cmake --build em-build-copasi --config=Release
-cmake --install em-build-copasi --config=Release
-```
-
-### JavaScript Library
+The build needs the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html), CMake, Ninja and git. Activate the SDK, then run from the root of the repository:
 
 ```bash
-git clone https://github.com/copasi/COPASI.js.git
-emcmake cmake -DCOPASIJS_DEPENDENCY_DIR=em-dependencies -S COPASI.js -B em-build-copasijs -DCMAKE_INSTALL_PREFIX=bin-js
-cmake --build em-build-copasijs --config=Release
-cmake --install em-build-copasijs --config=Release
-
+./dev/em-dependencies.sh   # dependencies and COPASI into dev/em-dependencies (once)
+./dev/em-build.sh          # the library for Node into dist-node
+./dev/em-test.sh           # build dist-node and run the tests
+./dev/em-npm.sh            # the npm package into dist-npm
 ```
 
-Now that the files are in `bin-js`, we can run test programs with for example nodejs: 
-
-```bash
-cp COPASI.js/test/load_and_simulate.js bin-js
-cd bin-js
-node load_and_simulate.js COPASI.js/example_files/oscli.xml
-```
+`em-build.sh` takes its settings from environment variables, for example `ENVIRONMENT=web` (into `dist-web`) or `BUILD_TYPE=Debug`. For all CMake options see `CMakeLists.txt`.
 
 ## Dependencies
 This project requires: 
@@ -167,13 +110,14 @@ cmake -G Ninja -B build-dependencies -S copasi-dependencies \
   -DBUILD_zlib=ON \
   -DBUILD_archive=OFF \
   -DBUILD_NativeJIT=OFF \
+  -DBUILD_uuid=OFF \
   -DBUILD_clapack=ON
 cmake --build build-dependencies --config=Release
 
 
 git clone https://github.com/copasi/COPASI
+cd COPASI && git checkout release/Version-4.49 && cd ..
 cd COPASI && gitTools/UpdateCopasiVersion --force && cd ..
-cd COPASI && git checkout release/Version-4.43 && cd ..
 
 cp COPASI/copasi/lapack/f2c.h dependencies/include 
 cp COPASI/copasi/lapack/blaswrap.h dependencies/include
@@ -182,13 +126,10 @@ cmake -G Ninja -B build-copasi -S COPASI \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_GUI=OFF \
   -DENABLE_JIT:BOOL=OFF \
-  -DDATAVALUE_NEEDS_SIZE_T_MEMBERS=0 \
   -DCOPASI_INSTALL_C_API=ON \
   -DCMAKE_INSTALL_PREFIX=dependencies \
   -DCOPASI_DEPENDENCY_DIR=dependencies \
-  -DCMAKE_PREFIX_PATH=dependencies \
-  -DF2C_INTEGER=int \
-  -DF2C_LOGICAL=int
+  -DCMAKE_PREFIX_PATH=dependencies
 
 cmake --build build-copasi --config=Release
 cmake --install build-copasi --config=Release

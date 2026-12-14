@@ -143,6 +143,11 @@ target_include_directories(copasijs_test PUBLIC ${COPASIJS_DEPENDENCY_DIR}/inclu
 target_include_directories(copasijs_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/dev)
 target_link_libraries(copasijs_test PRIVATE copasijs)
 
+# the test file has more sections than MSVC's default object format allows
+if (MSVC)
+  target_compile_options(copasijs_test PRIVATE /bigobj)
+endif()
+
 if (APPLE)
   target_link_libraries(copasijs_test PRIVATE "-framework CoreFoundation -framework Accelerate")
 endif()

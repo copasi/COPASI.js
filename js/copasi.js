@@ -1386,10 +1386,39 @@ class COPASI {
      * In addition to the fields returned by {@link COPASI#getTaskSettings},
      * this includes the objective function, subtask, optimization items
      * and constraints.
+     *
+     * The setter takes the same format, as object or JSON string. Only the
+     * keys given are changed; `items` and `constraints` replace the lists.
+     * `method.name` switches the method first, the other `method` keys then
+     * apply to the new method.
+     *
+     * The objective may be written with display names in braces, with
+     * COPASI CNs in angle brackets (as in a .cps file), or mixed:
+     *
+     * ```
+     * "(sqrt({TaskList[Linear Noise Approximation].Covariance matrix[P][P]})/{P.ParticleNumber}-0.12)^2"
+     * "<CN=Root,Model=...,Vector=Values[k],Reference=InitialValue>*2"
+     * ```
+     *
+     * A name without a reference stands for the value: `{Values[k]}` is the
+     * current value, `{Values[k].InitialValue}` the initial one, `{P}` the
+     * concentration. Task results such as
+     * `{TaskList[...].Covariance matrix[P][P]}` may be used before the task
+     * has run.
+     *
+     * Invalid settings change nothing; the reason is in
+     * {@link COPASI#getMessages}.
      * @type {object}
      */
     get optSettings() {
         return JSON.parse(this.Module.getOptSettings());
+    }
+
+    set optSettings(settings) {
+        if (typeof settings !== "string") {
+            settings = JSON.stringify(settings);
+        }
+        this.Module.setOptSettings(settings);
     }
 
     /**

@@ -165,6 +165,44 @@ test('runs optimization for Himmelblau example', async () => {
     instance.destroy();
 });
 
+test('optSettings setter round trip, method switch and objective', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    instance.loadModel(fs.readFileSync(himmelblauPath, 'utf8'));
+
+    const before = instance.optSettings;
+    assert.equal(before.objective, '{Values[Himmelblau function].InitialValue}');
+    instance.optSettings = before;
+    assert.deepEqual(instance.optSettings, before);
+
+    instance.optSettings = {
+        method: { name: 'Particle Swarm', 'Iteration Limit': 50 },
+        objective: '({Values[x1].InitialValue}-1)^2+({Values[x2].InitialValue}-2)^2',
+    };
+    const after = instance.optSettings;
+    assert.equal(after.method.name, 'Particle Swarm');
+    assert.equal(after.method['Iteration Limit'], 50);
+    assert.equal(after.objective, '({Values[x1].InitialValue}-1)^2+({Values[x2].InitialValue}-2)^2');
+
+    // one evaluation at the start values shows that the objective is set up
+    instance.optSettings = {
+        method: { name: 'Current Solution Statistics' },
+        problem: { 'Randomize Start Values': false },
+    };
+    assert.ok(instance.Module.runOptimization(true));
+    const [x1, x2] = after.items.map((item) => item.start);
+    const obj = JSON.parse(instance.Module.getOptStatistic()).obj;
+    assert.ok(Math.abs(obj - ((x1 - 1) ** 2 + (x2 - 2) ** 2)) < 1e-6 * Math.max(1, obj));
+
+    // invalid settings change nothing and report why
+    const valid = instance.optSettings;
+    instance.optSettings = { method: { name: 'Particle Swarm' }, objective: '{Values[nope]}' };
+    assert.deepEqual(instance.optSettings, valid);
+    assert.match(instance.getMessages(), /Values\[nope\]/);
+
+    instance.destroy();
+});
+
 test('runs parameter estimation for LM-test1 example', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

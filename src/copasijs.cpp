@@ -571,6 +571,314 @@ static std::string displayNameToCN(const std::string& displayName)
   return obj != nullptr ? std::string(obj->getCN()) : "";
 }
 
+// Splits "name[a][b]" into every (base, indices) pair with whole index groups
+// at the end, starting with no indices: ("name[a][b]", ""), ("name[a]",
+// "[b]"), ("name", "[a][b]").
+static std::vector<std::pair<std::string, std::string>> splitTrailingIndices(const std::string& text)
+{
+  std::vector<std::pair<std::string, std::string>> result;
+  result.emplace_back(text, "");
+
+  size_t pos = text.size();
+  while (pos > 0 && text[pos - 1] == ']')
+  {
+    size_t open = text.rfind('[', pos - 1);
+    if (open == std::string::npos || open == 0)
+      break;
+    pos = open;
+    result.emplace_back(text.substr(0, pos), text.substr(pos));
+  }
+
+  return result;
+}
+
+// The array that a CN points into, with the element's indices ("[P][P]") and
+// their number. The shortest base is tried first: CDataArray asserts when it
+// is asked for an element with the wrong number of indices, so a CN with
+// indices must only be looked up after checking that number.
+static const CDataArray* findArrayOfElement(const std::string& cn, std::string& indices, size_t& count)
+{
+  if (pDataModel == nullptr)
+    return nullptr;
+
+  auto splits = splitTrailingIndices(cn);
+  for (size_t i = splits.size() - 1; i >= 1; --i)
+  {
+    const auto* array = dynamic_cast<const CDataArray*>(pDataModel->getObject(CCommonName(splits[i].first)));
+    if (array != nullptr)
+    {
+      indices = splits[i].second;
+      count = i;
+      return array;
+    }
+  }
+  return nullptr;
+}
+
+static bool hasDimensionality(const CDataArray* array, size_t count)
+{
+  return array->dimensionality() == count || array->dimensionality() == 0;
+}
+
+// getObject for a CN in an expression, without asking an array for an element
+// with the wrong number of indices. Null if there is no such object (yet).
+static const CDataObject* getExpressionObject(const std::string& cn)
+{
+  if (pDataModel == nullptr)
+    return nullptr;
+
+  std::string indices;
+  size_t count = 0;
+  const auto* array = findArrayOfElement(cn, indices, count);
+  if (array != nullptr && !hasDimensionality(array, count))
+    return nullptr;
+
+  return dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(cn)));
+}
+
+// A CN in an expression is valid if its object exists or if it is an element
+// of an existing array: task results only exist after the task has run.
+static bool isExpressionCNValid(const std::string& cn)
+{
+  std::string indices;
+  size_t count = 0;
+  const auto* array = findArrayOfElement(cn, indices, count);
+  if (array != nullptr)
+    return hasDimensionality(array, count);
+
+  return getExpressionObject(cn) != nullptr;
+}
+
+// The display name of an array element that does not exist yet, built as
+// COPASI builds it for one that does: the task (not its problem or method),
+// the array name and the indices, e.g.
+// "TaskList[Linear Noise Approximation].Covariance matrix[P][P]".
+static std::string arrayElementDisplayName(const CDataArray* array, const std::string& indices)
+{
+  std::string part;
+  const auto* task = array->getObjectAncestor("Task");
+  const auto* parent = array->getObjectParent();
+  if (task != nullptr)
+    part = task->getObjectDisplayName() + ".";
+  else if (parent != nullptr && parent->getObjectType() != "Model")
+    part = parent->getObjectDisplayName() + ".";
+  return part + array->getObjectName() + indices;
+}
+
+// Builds the CN of a task object from its display name, e.g.
+// "TaskList[Linear Noise Approximation].Covariance matrix[P][P]" ->
+// "CN=Root,Vector=TaskList[Linear Noise Approximation],Method=Linear Noise
+// Approximation,Array=Covariance matrix[P][P]". findObjectByDisplayName does
+// not find task objects, and the elements of a result array do not exist
+// before the task has run, so the CN is built from the array (which exists)
+// and the indices.
+static std::string taskDisplayNameToCN(const std::string& name)
+{
+  static const std::string prefix = "TaskList[";
+  if (pDataModel == nullptr || name.compare(0, prefix.size(), prefix) != 0)
+    return "";
+
+  size_t close = name.find("].", prefix.size());
+  if (close == std::string::npos)
+    return "";
+
+  auto taskName = name.substr(prefix.size(), close - prefix.size());
+  auto rest = name.substr(close + 2);
+  auto* taskList = pDataModel->getTaskList();
+  if (taskList == nullptr || rest.empty() || taskList->getIndex(taskName) == C_INVALID_INDEX)
+    return "";
+
+  CCopasiTask* task = &(*taskList)[taskName];
+  const CDataObject* containers[] = { task, task->getProblem(), task->getMethod() };
+
+  auto splits = splitTrailingIndices(rest);
+  for (size_t i = 0; i < splits.size(); ++i)
+  {
+    const auto& [base, indices] = splits[i];
+    for (const auto* container : containers)
+    {
+      if (container == nullptr)
+        continue;
+
+      for (const char* type : { "Array=", "Reference=", "Object=" })
+      {
+        // the base is escaped, so it names a child; it never asks an array
+        // for an element
+        std::string cn = std::string(container->getCN()) + "," + type + CCommonName::escape(base);
+        const auto* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(cn)));
+        if (obj == nullptr)
+          continue;
+        if (indices.empty())
+          return obj->getCN();
+        const auto* array = dynamic_cast<const CDataArray*>(obj);
+        if (array != nullptr && hasDimensionality(array, i))
+          return std::string(obj->getCN()) + indices;
+      }
+    }
+  }
+
+  return "";
+}
+
+// Resolves a display name used in an expression to a CN: model objects with
+// findObjectByDisplayName (non-references stand for their value, e.g.
+// "Values[k]" or "P"), then task objects. Returns "" if nothing matches.
+static std::string expressionNameToCN(const std::string& name)
+{
+  auto cn = displayNameToCN(name);
+  if (!cn.empty())
+    return cn;
+  return taskDisplayNameToCN(name);
+}
+
+static const std::regex& expressionCNRegex()
+{
+  static const std::regex cnRegex(R"(<(CN=([^\\>]|\\.)*)>)");
+  return cnRegex;
+}
+
+// Converts an expression in display syntax ("{Values[k].InitialValue}*2"),
+// CN syntax ("<CN=Root,...>*2") or both mixed to a CN infix, and checks that it
+// parses and that every object in it exists (array elements: their array).
+static bool displayExpressionToCNInfix(const std::string& expr, std::string& infix, std::string& error)
+{
+  infix.clear();
+  size_t i = 0;
+  while (i < expr.size())
+  {
+    // CN parts are kept as they are; a '{' or '}' inside one is not a name
+    if (expr.compare(i, 4, "<CN=") == 0)
+    {
+      size_t j = i + 4;
+      while (j < expr.size() && expr[j] != '>')
+      {
+        if (expr[j] == '\\' && j + 1 < expr.size())
+          ++j;
+        ++j;
+      }
+      if (j >= expr.size())
+      {
+        error = "Unterminated CN in expression: '" + expr.substr(i) + "'";
+        return false;
+      }
+      infix.append(expr, i, j + 1 - i);
+      i = j + 1;
+      continue;
+    }
+
+    if (expr[i] == '{')
+    {
+      size_t j = expr.find('}', i + 1);
+      if (j == std::string::npos)
+      {
+        error = "Unterminated '{' in expression: '" + expr.substr(i) + "'";
+        return false;
+      }
+      auto name = expr.substr(i + 1, j - i - 1);
+      auto cn = expressionNameToCN(name);
+      if (cn.empty())
+      {
+        error = "Cannot resolve '" + name + "' in expression";
+        return false;
+      }
+      infix += "<" + cn + ">";
+      i = j + 1;
+      continue;
+    }
+
+    infix += expr[i++];
+  }
+
+  if (infix.find_first_not_of(" \t\r\n") == std::string::npos)
+  {
+    infix.clear();
+    return true;
+  }
+
+  CExpression parsed("Expression");
+  if (!parsed.setInfix(infix))
+  {
+    error = "Cannot parse expression '" + expr + "'";
+    return false;
+  }
+
+  std::sregex_iterator it(infix.begin(), infix.end(), expressionCNRegex());
+  std::sregex_iterator end;
+  for (; it != end; ++it)
+  {
+    auto cn = (*it)[1].str();
+    if (!isExpressionCNValid(cn))
+    {
+      error = "Cannot resolve object '" + cn + "' in expression";
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// The display name that expressionNameToCN turns back into this CN, or "" if
+// there is none (the CN is then written as is).
+static std::string cnToExactDisplayName(const std::string& cn)
+{
+  if (pDataModel == nullptr)
+    return "";
+
+  std::string displayName;
+  std::string objectCN;
+  std::string indices;
+  size_t count = 0;
+  const auto* array = findArrayOfElement(cn, indices, count);
+  if (array != nullptr)
+  {
+    // an array element, which may not exist before the task has run
+    if (!hasDimensionality(array, count))
+      return "";
+    const auto* element = getExpressionObject(cn);
+    displayName = element != nullptr ? element->getObjectDisplayName() : arrayElementDisplayName(array, indices);
+  }
+  else
+  {
+    const auto* obj = getExpressionObject(cn);
+    if (obj == nullptr)
+      return "";
+    displayName = obj->getObjectDisplayName();
+    objectCN = obj->getCN();
+  }
+
+  if (displayName.empty() || displayName.find('}') != std::string::npos)
+    return "";
+
+  auto back = expressionNameToCN(displayName);
+  if (back.empty() || (back != cn && back != objectCN))
+    return "";
+
+  return displayName;
+}
+
+// Writes a CN infix with exact display names, so that
+// displayExpressionToCNInfix gives the same infix back.
+static std::string cnInfixToExactDisplay(const std::string& infix)
+{
+  std::string result;
+  std::sregex_iterator it(infix.begin(), infix.end(), expressionCNRegex());
+  std::sregex_iterator end;
+  size_t lastPos = 0;
+  for (; it != end; ++it)
+  {
+    const auto& match = *it;
+    result.append(infix, lastPos, static_cast<size_t>(match.position()) - lastPos);
+    auto displayName = cnToExactDisplayName(match[1].str());
+    if (displayName.empty())
+      result += match.str();
+    else
+      result += "{" + displayName + "}";
+    lastPos = static_cast<size_t>(match.position() + match.length());
+  }
+  result.append(infix, lastPos, std::string::npos);
+  return result;
+}
+
 // Returns true if the bound is a reference to a model object rather than a
 // number, "-inf", "inf" or a percentage.
 static bool isObjectBound(const std::string& bound)
@@ -4057,6 +4365,10 @@ bool runOptimization(bool useInitialValues)
   if (task == nullptr)
     return false;
 
+  // a stale error in the message queue (e.g. from a failed setOptSettings)
+  // would make initialize fail
+  CCopasiMessage::clearDeque();
+
   if (!task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr))
     return false;
 
@@ -4118,6 +4430,47 @@ std::string getOptItems()
   return result.dump(mIndent);
 }
 
+// The CN of an optimization item or constraint: "object_cn", or the CN of
+// "name" (a display name). Empty if neither gives one.
+static std::string optItemCN(const ordered_json& jsonItem)
+{
+  std::string cn;
+  if (jsonItem.is_object() && jsonItem.contains("object_cn") && jsonItem["object_cn"].is_string())
+    cn = jsonItem["object_cn"].get<std::string>();
+  if (cn.empty() && jsonItem.is_object() && jsonItem.contains("name") && jsonItem["name"].is_string())
+    cn = displayNameToCN(jsonItem["name"].get<std::string>());
+  return cn;
+}
+
+// Replaces the items (or constraints) of the problem with jsonItems.
+static bool replaceOptItems(COptProblem* problem, const ordered_json& jsonItems, bool constraints)
+{
+  if (constraints)
+    while (problem->getConstraintList().size() > 0)
+      problem->removeOptConstraint(0);
+  else
+    while (problem->getOptItemSize() > 0)
+      problem->removeOptItem(0);
+
+  bool ok = true;
+  for (auto jsonItem : jsonItems)
+  {
+    auto cn = optItemCN(jsonItem);
+    if (cn.empty())
+    {
+      ok = false;
+      continue;
+    }
+
+    auto& item = constraints
+      ? problem->addOptConstraint(CRegisteredCommonName(cn))
+      : problem->addOptItem(CRegisteredCommonName(cn));
+    ok = setOptItemFromJson(&item, jsonItem) && ok;
+  }
+
+  return ok;
+}
+
 bool setOptItems(const std::string& jsonString)
 {
   // parse the JSON and set the fit items accordingly
@@ -4135,29 +4488,7 @@ bool setOptItems(const std::string& jsonString)
     return false;
   }
 
-  // remove existing
-  while (problem->getOptItemSize() > 0)
-    problem->removeOptItem(0);
-
-  bool ok = true;
-  for (auto& jsonItem : jsonItems)
-  {
-    // if object_cn is not present, resolve the display name to a common name
-    auto cn = jsonItem.value("object_cn", "");
-    if (cn.empty() && jsonItem.contains("name") && jsonItem["name"].is_string())
-      cn = displayNameToCN(jsonItem["name"].get<std::string>());
-
-    if (cn.empty())
-    {
-      ok = false;
-      continue;
-    }
-
-    auto& item = problem->addOptItem(CRegisteredCommonName(cn));
-    ok = setOptItemFromJson(&item, jsonItem) && ok;
-  }
-
-  return ok;
+  return replaceOptItems(problem, jsonItems, false);
 }
 
 std::string getOptConstraints()
@@ -4192,31 +4523,8 @@ bool setOptConstraints(const std::string& jsonString)
     return false;
   }
 
-  // remove existing
-  while (problem->getConstraintList().size() > 0)
-    problem->removeOptConstraint(0);
-
-  bool ok = true;
-  for (auto& jsonItem : jsonItems)
-  {
-    // if object_cn is not present, resolve the display name to a common name
-    auto cn = jsonItem.value("object_cn", "");
-    if (cn.empty() && jsonItem.contains("name") && jsonItem["name"].is_string())
-      cn = displayNameToCN(jsonItem["name"].get<std::string>());
-
-    if (cn.empty())
-    {
-      ok = false;
-      continue;
-    }
-
-    auto& item = problem->addOptConstraint(CRegisteredCommonName(cn));
-    ok = setOptItemFromJson(&item, jsonItem) && ok;
-  }
-
-  return ok;
+  return replaceOptItems(problem, jsonItems, true);
 }
-
 
 std::string getOptSolution()
 {
@@ -4764,7 +5072,8 @@ std::string getOptSettings()
     yaml["method"]["name"] = method->getObjectName();
   }
 
-  yaml["objective"] = expressionToString(problem->getObjectiveFunction());
+  // exact display names, so that setOptSettings reads the same objective back
+  yaml["objective"] = cnInfixToExactDisplay(problem->getObjectiveFunction());
   yaml["subtask"] = CTaskEnum::TaskName[problem->getSubtaskType()];
   yaml["maximize"] = problem->maximize();
 
@@ -4779,6 +5088,129 @@ std::string getOptSettings()
   yaml["constraints"] = constraints;
 
   return yaml.dump(mIndent);
+}
+
+// Reports why setOptSettings failed in COPASI's message queue.
+static bool optSettingsError(const std::string& error)
+{
+  CCopasiMessage(CCopasiMessage::ERROR, "setOptSettings: %s", error.c_str());
+  return false;
+}
+
+bool setOptSettings(const std::string& jsonString)
+{
+  ensureModel();
+  auto* task = getTaskPtr<COptTask>("Optimization");
+  auto* problem = task ? dynamic_cast<COptProblem*>(task->getProblem()) : nullptr;
+  if (!task || !problem)
+    return optSettingsError("no optimization task");
+
+  ordered_json settings;
+  try
+  {
+    settings = ordered_json::parse(jsonString);
+  }
+  catch (const std::exception& e)
+  {
+    return optSettingsError(std::string("invalid JSON: ") + e.what());
+  }
+  if (!settings.is_object())
+    return optSettingsError("settings must be a JSON object");
+
+  // validate everything first, so that a failed call changes nothing
+
+  auto isObject = [&settings](const char* key) { return settings.contains(key) && settings[key].is_object(); };
+  auto isArray = [&settings](const char* key) { return settings.contains(key) && settings[key].is_array(); };
+
+  CTaskEnum::Method methodType = CTaskEnum::Method::UnsetMethod;
+  if (isObject("method") && settings["method"].contains("name"))
+  {
+    auto& name = settings["method"]["name"];
+    if (!name.is_string())
+      return optSettingsError("method name must be a string");
+    methodType = CTaskEnum::MethodName.toEnum(name.get<std::string>(), CTaskEnum::Method::UnsetMethod);
+    if (methodType == CTaskEnum::Method::UnsetMethod || !task->getValidMethods().isValid(methodType))
+      return optSettingsError("'" + name.get<std::string>() + "' is not an optimization method");
+  }
+
+  CTaskEnum::Task subtaskType = CTaskEnum::Task::UnsetTask;
+  if (settings.contains("subtask"))
+  {
+    if (!settings["subtask"].is_string())
+      return optSettingsError("subtask must be a string");
+    auto name = settings["subtask"].get<std::string>();
+    subtaskType = CTaskEnum::TaskName.toEnum(name, CTaskEnum::Task::UnsetTask);
+    bool found = false;
+    for (const auto& other : *pDataModel->getTaskList())
+      found = found || other.getType() == subtaskType;
+    if (subtaskType == CTaskEnum::Task::UnsetTask || subtaskType == CTaskEnum::Task::optimization || !found)
+      return optSettingsError("'" + name + "' is not a valid subtask");
+  }
+
+  std::optional<std::string> objectiveInfix;
+  if (settings.contains("objective"))
+  {
+    if (!settings["objective"].is_string())
+      return optSettingsError("objective must be a string");
+    std::string infix, error;
+    if (!displayExpressionToCNInfix(settings["objective"].get<std::string>(), infix, error))
+      return optSettingsError(error);
+    objectiveInfix = infix;
+  }
+
+  for (const char* key : { "items", "constraints" })
+  {
+    if (!settings.contains(key))
+      continue;
+    if (!isArray(key))
+      return optSettingsError(std::string(key) + " must be an array");
+    for (const auto& item : settings[key])
+      if (optItemCN(item).empty())
+        return optSettingsError(std::string("cannot resolve ") + key + " entry " + item.dump());
+  }
+
+  for (const char* key : { "maximize", "update_model", "scheduled" })
+    if (settings.contains(key) && !settings[key].is_boolean())
+      return optSettingsError(std::string(key) + " must be true or false");
+
+  // apply
+
+  if (isObject("problem"))
+    setGroupFromJson(problem, settings["problem"]);
+
+  if (settings.contains("maximize"))
+    problem->setMaximize(settings["maximize"].get<bool>());
+
+  if (subtaskType != CTaskEnum::Task::UnsetTask)
+    problem->setSubtaskType(subtaskType);
+
+  bool ok = true;
+  if (objectiveInfix)
+    ok = problem->setObjectiveFunction(*objectiveInfix) && ok;
+
+  if (settings.contains("items"))
+    ok = replaceOptItems(problem, settings["items"], false) && ok;
+  if (settings.contains("constraints"))
+    ok = replaceOptItems(problem, settings["constraints"], true) && ok;
+
+  if (settings.contains("update_model"))
+    task->setUpdateModel(settings["update_model"].get<bool>());
+  if (settings.contains("scheduled"))
+    task->setScheduled(settings["scheduled"].get<bool>());
+
+  if (isObject("method"))
+  {
+    // a new method object replaces the old one: switch first, then set its
+    // parameters
+    if (methodType != CTaskEnum::Method::UnsetMethod)
+      ok = task->setMethodType(methodType) && ok;
+    setGroupFromJson(task->getMethod(), settings["method"]);
+  }
+
+  if (!ok)
+    return optSettingsError("not all settings could be applied");
+
+  return true;
 }
 
 std::string getFitSettings()
@@ -5995,6 +6427,7 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getOptSolution", &getOptSolution);
   emscripten::function("getOptStatistic", &getOptStatistic);
   emscripten::function("getOptSettings", &getOptSettings);
+  emscripten::function("setOptSettings", &setOptSettings);
   emscripten::function("runParameterEstimation", &runParameterEstimation);
   emscripten::function("getFitSolution", &getFitSolution);
   emscripten::function("getFitItems", &getFitItems);

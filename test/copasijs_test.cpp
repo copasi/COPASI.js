@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 
@@ -790,6 +791,229 @@ TEST_CASE("Test Optimization", "[copasijs][optimization]")
     auto optSettings = getOptSettings();
     CAPTURE(optSettings);
     REQUIRE(!optSettings.empty());
+}
+
+// The optimization objective as COPASI stores it (CN infix).
+static std::string optObjectiveInfix()
+{
+  auto& dm = (*CRootContainer::getDatamodelList())[0];
+  auto* task = dynamic_cast<COptTask*>(&(*dm.getTaskList())["Optimization"]);
+  REQUIRE(task != nullptr);
+  auto* problem = dynamic_cast<COptProblem*>(task->getProblem());
+  REQUIRE(problem != nullptr);
+  return problem->getObjectiveFunction();
+}
+
+static std::string optObjective()
+{
+  return nlohmann::ordered_json::parse(getOptSettings())["objective"].get<std::string>();
+}
+
+// Runs the optimization with "Current Solution Statistics": one evaluation of
+// the objective at the start values, enough to show that the task is set up
+// correctly. Returns the objective value.
+static double runOptStatistics()
+{
+  REQUIRE(setOptSettings(R"({"method": {"name": "Current Solution Statistics"},
+                             "problem": {"Randomize Start Values": false}})"));
+  REQUIRE(runOptimization(true));
+  return nlohmann::ordered_json::parse(getOptStatistic())["obj"].get<double>();
+}
+
+// The start values of the optimization items, in order.
+static std::vector<double> optStartValues()
+{
+  std::vector<double> result;
+  for (const auto& item : nlohmann::ordered_json::parse(getOptItems()))
+    result.push_back(item["start"].get<double>());
+  return result;
+}
+
+static std::string optMethodName()
+{
+  return nlohmann::ordered_json::parse(getOptSettings())["method"]["name"].get<std::string>();
+}
+
+static void loadOptModel(const std::string& file)
+{
+  std::string model = loadFromFile(getTestFile("../example_files/" + file));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+  getMessages(); // consume the load messages
+}
+
+static const std::string himmelblauCN = "CN=Root,Model=Himmelblau function";
+static const std::string dacheauxModelCN = "CN=Root,Model=Stochasticity in Gene Expression with RNA folding";
+static const std::string dacheauxObjective =
+  "(sqrt(<CN=Root,Vector=TaskList[Linear Noise Approximation],Method=Linear Noise Approximation,Array=Covariance matrix[P][P]>)/"
+  "<CN=Root,Model=Stochasticity in Gene Expression with RNA folding,Vector=Compartments[Cell],Vector=Metabolites[P],Reference=ParticleNumber>-0.12)^2";
+
+// One test case per model: loading a model costs seconds in debug builds,
+// and Catch2 runs a test case again for each SECTION.
+TEST_CASE("setOptSettings on HimmelblauFunction.cps", "[copasijs][optimization][opt_settings]")
+{
+  Instance instance;
+  loadOptModel("HimmelblauFunction.cps");
+
+  // round trip; the getter writes exact display names (the objective uses
+  // the initial value)
+  auto before = getOptSettings();
+  auto infixBefore = optObjectiveInfix();
+  CAPTURE(before);
+  REQUIRE(optObjective() == "{Values[Himmelblau function].InitialValue}");
+  REQUIRE(setOptSettings(before));
+  REQUIRE(getOptSettings() == before);
+  REQUIRE(optObjectiveInfix() == infixBefore);
+
+  // the objective is Himmelblau's function of the start values
+  auto start = optStartValues();
+  REQUIRE(start.size() == 2);
+  double x = start[0], y = start[1];
+  REQUIRE(runOptStatistics() == Approx(std::pow(x * x + y - 11, 2) + std::pow(x + y * y - 7, 2)).epsilon(1e-6));
+
+  // invalid settings change nothing
+  before = getOptSettings();
+  infixBefore = optObjectiveInfix();
+
+  REQUIRE_FALSE(setOptSettings(R"({"method": {"name": "No Such Method", "Swarm Size": 33}})"));
+  REQUIRE(getMessages().find("No Such Method") != std::string::npos);
+  REQUIRE_FALSE(setOptSettings(R"j({"method": {"name": "Deterministic (LSODA)"}})j"));
+  // unknown name, together with a valid method change that must not be applied
+  REQUIRE_FALSE(setOptSettings(R"({"method": {"name": "Particle Swarm"}, "objective": "{Values[nope]}"})"));
+  REQUIRE(getMessages().find("Values[nope]") != std::string::npos);
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "{Values[x1]} +* 2"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "{Values[x1]"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "<CN=Root,Model=Himmelblau function,Vector=Values[nope],Reference=Value>"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"objective": 5})"));
+  REQUIRE_FALSE(setOptSettings(R"({"subtask": "No Such Task"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"items": [{"name": "Values[nope]"}]})"));
+  REQUIRE_FALSE(setOptSettings(R"({"maximize": "yes"})"));
+  REQUIRE_FALSE(setOptSettings("not json"));
+
+  REQUIRE(getOptSettings() == before);
+  REQUIRE(optObjectiveInfix() == infixBefore);
+
+  // switching the method applies the parameters to the new method
+  REQUIRE(setOptSettings(R"({"method": {"name": "Particle Swarm", "Iteration Limit": 123}})"));
+  auto settings = nlohmann::ordered_json::parse(getOptSettings());
+  REQUIRE(settings["method"]["name"] == "Particle Swarm");
+  REQUIRE(settings["method"]["Iteration Limit"] == 123);
+
+  // parameters without a name change the current method
+  REQUIRE(setOptSettings(R"({"method": {"Swarm Size": 33}})"));
+  settings = nlohmann::ordered_json::parse(getOptSettings());
+  REQUIRE(settings["method"]["name"] == "Particle Swarm");
+  REQUIRE(settings["method"]["Swarm Size"] == 33);
+  REQUIRE(settings["method"]["Iteration Limit"] == 123);
+
+  // display names become CNs: a name without a reference is the value
+  REQUIRE(setOptSettings(R"({"objective": "{Values[x1].InitialValue}^2+{Values[x2]}"})"));
+  REQUIRE(optObjectiveInfix() ==
+    "<" + himmelblauCN + ",Vector=Values[x1],Reference=InitialValue>^2+<" + himmelblauCN + ",Vector=Values[x2],Reference=Value>");
+  REQUIRE(optObjective() == "{Values[x1].InitialValue}^2+{Values[x2]}");
+
+  // CN infix is taken as is
+  std::string infix = "<" + himmelblauCN + ",Vector=Values[x1],Reference=InitialValue>*2";
+  nlohmann::ordered_json objective;
+  objective["objective"] = infix;
+  REQUIRE(setOptSettings(objective.dump()));
+  REQUIRE(optObjectiveInfix() == infix);
+
+  REQUIRE(setOptSettings(R"({"objective": "{Time}+1"})"));
+  REQUIRE(optObjectiveInfix() == "<" + himmelblauCN + ",Reference=Time>+1");
+
+  REQUIRE(setOptSettings(R"({"objective": ""})"));
+  REQUIRE(optObjectiveInfix().empty());
+
+  // a run evaluates the new objective
+  REQUIRE(setOptSettings(R"({"objective": "({Values[x1].InitialValue}-1)^2+({Values[x2].InitialValue}-2)^2"})"));
+  start = optStartValues();
+  REQUIRE(runOptStatistics() == Approx(std::pow(start[0] - 1, 2) + std::pow(start[1] - 2, 2)).epsilon(1e-6));
+
+  // problem keys; the explicit "maximize" wins over the problem group
+  REQUIRE(setOptSettings(R"({"subtask": "Steady-State"})"));
+  REQUIRE(nlohmann::ordered_json::parse(getOptSettings())["subtask"] == "Steady-State");
+
+  REQUIRE(setOptSettings(R"({"problem": {"Maximize": false, "Randomize Start Values": true}, "maximize": true})"));
+  settings = nlohmann::ordered_json::parse(getOptSettings());
+  REQUIRE(settings["maximize"] == true);
+  REQUIRE(settings["problem"]["Randomize Start Values"] == true);
+
+  REQUIRE(setOptSettings(R"({"update_model": true, "items": [{"name": "Values[x1]", "lower": -1, "upper": 1, "start": 0.5}]})"));
+  settings = nlohmann::ordered_json::parse(getOptSettings());
+  REQUIRE(settings["update_model"] == true);
+  REQUIRE(settings["items"].size() == 1);
+  REQUIRE(settings["items"][0]["upper"] == 1.0);
+}
+
+TEST_CASE("setOptSettings species in the objective", "[copasijs][optimization][opt_settings]")
+{
+  Instance instance;
+  loadOptModel("brusselator.cps");
+
+  REQUIRE(setOptSettings(R"({"objective": "{[X]}-{[X]_0}+{Y.ParticleNumber}"})"));
+  auto infix = optObjectiveInfix();
+  CAPTURE(infix);
+  REQUIRE(infix.find("Metabolites[X],Reference=Concentration>") != std::string::npos);
+  REQUIRE(infix.find("Metabolites[X],Reference=InitialConcentration>") != std::string::npos);
+  REQUIRE(infix.find("Metabolites[Y],Reference=ParticleNumber>") != std::string::npos);
+  REQUIRE(optObjective() == "{[X]}-{[X]_0}+{Y.ParticleNumber}");
+
+  // a species without a reference stands for its concentration
+  REQUIRE(setOptSettings(R"({"objective": "{X}"})"));
+  REQUIRE(optObjective() == "{[X]}");
+}
+
+TEST_CASE("setOptSettings task results in the objective", "[copasijs][optimization][opt_settings]")
+{
+  Instance instance;
+  loadOptModel("Dacheaux2017.cps");
+
+  const std::string display =
+    "(sqrt({TaskList[Linear Noise Approximation].Covariance matrix[P][P]})/{P.ParticleNumber}-0.12)^2";
+
+  REQUIRE(optObjectiveInfix() == dacheauxObjective);
+  REQUIRE(optObjective() == display);
+  REQUIRE(nlohmann::ordered_json::parse(getOptSettings())["subtask"] == "Linear Noise Approximation");
+
+  // round trip
+  auto before = getOptSettings();
+  REQUIRE(setOptSettings(before));
+  REQUIRE(getOptSettings() == before);
+  REQUIRE(optObjectiveInfix() == dacheauxObjective);
+
+  // the objective evaluates (the LNA subtask runs)
+  double value = runOptStatistics();
+  REQUIRE(std::isfinite(value));
+  REQUIRE(value >= 0);
+
+  // display, CN and mixed syntax give the same infix
+  nlohmann::ordered_json settings;
+  for (const std::string& objective : {
+         display,
+         dacheauxObjective,
+         std::string("(sqrt(<CN=Root,Vector=TaskList[Linear Noise Approximation],Method=Linear Noise Approximation,Array=Covariance matrix[P][P]>)/{P.ParticleNumber}-0.12)^2") })
+  {
+    REQUIRE(setOptSettings(R"({"objective": ""})"));
+    settings["objective"] = objective;
+    REQUIRE(setOptSettings(settings.dump()));
+    REQUIRE(optObjectiveInfix() == dacheauxObjective);
+  }
+
+  // unknown tasks and task objects are rejected
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "{TaskList[Nope].Covariance matrix[P][P]}"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "{TaskList[Linear Noise Approximation].No Such Matrix[P][P]}"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "{TaskList[Linear Noise Approximation].Covariance matrix[P]}"})"));
+  REQUIRE_FALSE(setOptSettings(R"({"objective": "<CN=Root,Vector=TaskList[Linear Noise Approximation],Method=Linear Noise Approximation,Array=No Such Matrix[P][P]>"})"));
+  REQUIRE(optObjectiveInfix() == dacheauxObjective);
+
+  // task results exist only after the task has run: the CN of an element
+  // that does not exist (yet) is built from the array and the indices
+  settings["objective"] = "{TaskList[Linear Noise Approximation].Covariance matrix[Q][P]}";
+  REQUIRE(setOptSettings(settings.dump()));
+  REQUIRE(optObjectiveInfix() ==
+    "<CN=Root,Vector=TaskList[Linear Noise Approximation],Method=Linear Noise Approximation,Array=Covariance matrix[Q][P]>");
+  REQUIRE(optObjective() == settings["objective"].get<std::string>());
 }
 
 TEST_CASE("Test Parameter Estimation with error", "[copasijs][parameter_estimation]")

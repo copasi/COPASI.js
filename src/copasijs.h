@@ -786,6 +786,18 @@ void setAutoUpdateModel(bool autoUpdate);
 /// @return  the settings for the optimization task as json string
 std::string getOptSettings();
 
+/// @brief sets the optimization task from json in the format of getOptSettings
+///
+/// Only the keys present are changed; "items" and "constraints" replace the
+/// lists. The objective may use display names in braces
+/// ("{Values[k].InitialValue}", "{TaskList[Linear Noise Approximation].Covariance matrix[P][P]}"),
+/// CNs in angle brackets ("<CN=Root,...>") or both. Everything is checked
+/// before anything changes.
+///
+/// @param json the settings as json string
+/// @return true on success; on failure the reason is in the messages
+bool setOptSettings(const std::string& json);
+
 /// @brief returns the settings for the parameter estimation task as json string
 ///
 /// Additionally to the settings returned by getTaskSettings, this

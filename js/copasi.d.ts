@@ -315,7 +315,16 @@ export default class COPASI {
 	readonly reducedStoichiometryMatrix: object;
     readonly linkMatrix: object;
 
-    readonly optSettings: object;
+    /**
+     * Settings of the optimization task. The setter takes the getter's format
+     * (or a part of it: missing keys are unchanged; items and constraints
+     * replace the lists). The objective may use display names in braces
+     * ("{Values[k].InitialValue}", "{TaskList[Linear Noise Approximation].Covariance matrix[P][P]}"),
+     * CNs in angle brackets ("<CN=Root,...>") or both. Invalid settings change
+     * nothing; the reason is in getMessages().
+     */
+    get optSettings(): object;
+    set optSettings(value: object | string);
     readonly fitSettings: object;
 
     readonly simulationResults: object;

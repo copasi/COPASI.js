@@ -343,7 +343,9 @@ export default class COPASI {
     getSteadyStateProtocol(): string;
     getSteadyStateStatus(): string;
     getStabilityAnalysis(): string;
+    /** For Optimization, MCA and LNA: the output of their own getters. */
     getTaskSettings(taskName: string): object;
+    /** Optimization, MCA and LNA use their own setters; an invalid method name fails without changes. */
     setTaskSettings(taskName: string, settings: object | string): boolean;
     getLNAResults(scaled?: boolean): object;
     runLNA(useInitialValues?: boolean): boolean;

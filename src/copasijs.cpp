@@ -3508,6 +3508,49 @@ std::string convertToIrreversible()
   return buildModelInfo().dump(mIndent);
 }
 
+// Reports why a settings function failed in COPASI's message queue.
+static bool settingsError(const std::string& function, const std::string& error)
+{
+  CCopasiMessage(CCopasiMessage::ERROR, "%s: %s", function.c_str(), error.c_str());
+  return false;
+}
+
+// Checks "method": {"name": ...} against the methods the task allows.
+// type is UnsetMethod if no name is given.
+static bool checkMethodName(const CCopasiTask& task, const ordered_json& settings, CTaskEnum::Method& type, std::string& error)
+{
+  type = CTaskEnum::Method::UnsetMethod;
+  if (!settings.is_object() || !settings.contains("method"))
+    return true;
+
+  const auto& method = settings["method"];
+  if (!method.is_object() || !method.contains("name"))
+    return true;
+
+  const auto& name = method["name"];
+  if (!name.is_string())
+  {
+    error = "method name must be a string";
+    return false;
+  }
+
+  // the name the getters write is the method object's name, which is not
+  // always a method name (Cross Section's LSODA method is "Cross Section
+  // Finder"): the current method's name means "keep the method"
+  const auto* current = task.getMethod();
+  if (current != nullptr && name.get<std::string>() == current->getObjectName())
+    return true;
+
+  type = CTaskEnum::MethodName.toEnum(name.get<std::string>(), CTaskEnum::Method::UnsetMethod);
+  if (type == CTaskEnum::Method::UnsetMethod || !task.getValidMethods().isValid(type))
+  {
+    error = "'" + name.get<std::string>() + "' is not a method of the task '" + task.getObjectName() + "'";
+    return false;
+  }
+
+  return true;
+}
+
 bool setTaskSettings(const std::string& taskName, const std::string& settingsJson)
 {
   ordered_json settings;
@@ -3527,9 +3570,28 @@ bool setTaskSettings(const std::string& taskName, const std::string& settingsJso
     return false;
 
   auto& task = (*pDataModel->getTaskList())[taskName];
+
+  // tasks with their own settings function take the same format and more
+  switch (task.getType())
+  {
+  case CTaskEnum::Task::optimization:
+    return setOptSettings(settingsJson);
+  case CTaskEnum::Task::mca:
+    return setMcaSettings(settingsJson);
+  case CTaskEnum::Task::lna:
+    return setLNASettings(settingsJson);
+  default:
+    break;
+  }
+
   auto* problem = task.getProblem();
   if (!problem)
     return false;
+
+  CTaskEnum::Method methodType;
+  std::string error;
+  if (!checkMethodName(task, settings, methodType, error))
+    return settingsError("setTaskSettings", error);
 
   ordered_json problemSettings = settings;
   if (jsonHas(settings, "problem"))
@@ -3557,8 +3619,8 @@ bool setTaskSettings(const std::string& taskName, const std::string& settingsJso
   if (jsonHas(settings, "method"))
   {
     auto& m = settings["method"];
-    if (jsonHas(m, "name"))
-      task.setMethodType(CTaskEnum::MethodName.toEnum(m["name"].get<string>()));
+    if (methodType != CTaskEnum::Method::UnsetMethod)
+      task.setMethodType(methodType);
     auto* method = task.getMethod();
     setGroupFromJson(method, m);
   }
@@ -4172,8 +4234,15 @@ bool setMcaSettings(const std::string& settingsJson)
   }
   catch (const std::exception& e)
   {
-    return false;
+    return settingsError("setMcaSettings", std::string("invalid JSON: ") + e.what());
   }
+
+  CTaskEnum::Method methodType;
+  std::string error;
+  if (!checkMethodName(*task, settings, methodType, error))
+    return settingsError("setMcaSettings", error);
+  if (methodType != CTaskEnum::Method::UnsetMethod)
+    task->setMethodType(methodType);
 
   if (jsonHas(settings, "update_model"))
     task->setUpdateModel(settings["update_model"].get<bool>());
@@ -4240,8 +4309,15 @@ bool setLNASettings(const std::string& settingsJson)
   }
   catch (const std::exception& e)
   {
-    return false;
+    return settingsError("setLNASettings", std::string("invalid JSON: ") + e.what());
   }
+
+  CTaskEnum::Method methodType;
+  std::string error;
+  if (!checkMethodName(*task, settings, methodType, error))
+    return settingsError("setLNASettings", error);
+  if (methodType != CTaskEnum::Method::UnsetMethod)
+    task->setMethodType(methodType);
 
   if (jsonHas(settings, "update_model"))
     task->setUpdateModel(settings["update_model"].get<bool>());
@@ -5090,11 +5166,9 @@ std::string getOptSettings()
   return yaml.dump(mIndent);
 }
 
-// Reports why setOptSettings failed in COPASI's message queue.
 static bool optSettingsError(const std::string& error)
 {
-  CCopasiMessage(CCopasiMessage::ERROR, "setOptSettings: %s", error.c_str());
-  return false;
+  return settingsError("setOptSettings", error);
 }
 
 bool setOptSettings(const std::string& jsonString)
@@ -5122,15 +5196,11 @@ bool setOptSettings(const std::string& jsonString)
   auto isObject = [&settings](const char* key) { return settings.contains(key) && settings[key].is_object(); };
   auto isArray = [&settings](const char* key) { return settings.contains(key) && settings[key].is_array(); };
 
-  CTaskEnum::Method methodType = CTaskEnum::Method::UnsetMethod;
-  if (isObject("method") && settings["method"].contains("name"))
+  CTaskEnum::Method methodType;
   {
-    auto& name = settings["method"]["name"];
-    if (!name.is_string())
-      return optSettingsError("method name must be a string");
-    methodType = CTaskEnum::MethodName.toEnum(name.get<std::string>(), CTaskEnum::Method::UnsetMethod);
-    if (methodType == CTaskEnum::Method::UnsetMethod || !task->getValidMethods().isValid(methodType))
-      return optSettingsError("'" + name.get<std::string>() + "' is not an optimization method");
+    std::string error;
+    if (!checkMethodName(*task, settings, methodType, error))
+      return optSettingsError(error);
   }
 
   CTaskEnum::Task subtaskType = CTaskEnum::Task::UnsetTask;
@@ -5175,8 +5245,12 @@ bool setOptSettings(const std::string& jsonString)
 
   // apply
 
+  // problem parameters, also accepted at the top level (as setTaskSettings
+  // does)
   if (isObject("problem"))
     setGroupFromJson(problem, settings["problem"]);
+  else
+    setGroupFromJson(problem, settings);
 
   if (settings.contains("maximize"))
     problem->setMaximize(settings["maximize"].get<bool>());
@@ -6015,6 +6089,19 @@ std::string getTaskSettings(const std::string& taskName)
     return yaml.dump(mIndent);
 
   auto& task = (*pDataModel->getTaskList())[taskName];
+
+  // tasks with their own settings function: same keys and more
+  switch (task.getType())
+  {
+  case CTaskEnum::Task::optimization:
+    return getOptSettings();
+  case CTaskEnum::Task::mca:
+    return getMcaSettings();
+  case CTaskEnum::Task::lna:
+    return getLNASettings();
+  default:
+    break;
+  }
 
   yaml["update_model"] = task.isUpdateModel();
   yaml["scheduled"] = task.isScheduled();

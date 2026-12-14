@@ -944,6 +944,50 @@ TEST_CASE("setOptSettings on HimmelblauFunction.cps", "[copasijs][optimization][
   REQUIRE(settings["update_model"] == true);
   REQUIRE(settings["items"].size() == 1);
   REQUIRE(settings["items"][0]["upper"] == 1.0);
+
+  // problem parameters are also accepted at the top level
+  REQUIRE(setOptSettings(R"({"Randomize Start Values": false})"));
+  REQUIRE(nlohmann::ordered_json::parse(getOptSettings())["problem"]["Randomize Start Values"] == false);
+
+  // getTaskSettings / setTaskSettings use the task's own functions
+  REQUIRE(getTaskSettings("Optimization") == getOptSettings());
+  REQUIRE(getTaskSettings("Metabolic Control Analysis") == getMcaSettings());
+  REQUIRE(getTaskSettings("Linear Noise Approximation") == getLNASettings());
+
+  REQUIRE(setTaskSettings("Optimization", R"({"objective": "{Values[x1].InitialValue}*2"})"));
+  REQUIRE(optObjective() == "{Values[x1].InitialValue}*2");
+  REQUIRE_FALSE(setTaskSettings("Optimization", R"({"objective": "{Values[nope]}"})"));
+  REQUIRE(optObjective() == "{Values[x1].InitialValue}*2");
+
+  // every task round-trips through the generic pair (this also checks that
+  // each method's name passes the method check)
+  auto& tasks = *(*CRootContainer::getDatamodelList())[0].getTaskList();
+  for (const auto& task : tasks)
+  {
+    auto name = task.getObjectName();
+    auto taskSettings = getTaskSettings(name);
+    CAPTURE(name, taskSettings);
+    REQUIRE(setTaskSettings(name, taskSettings));
+    REQUIRE(getTaskSettings(name) == taskSettings);
+  }
+
+  // unknown method names, and methods of another task, fail without changes
+  for (const std::string& name : { "Time-Course", "Metabolic Control Analysis", "Linear Noise Approximation", "Optimization" })
+  {
+    auto taskSettings = getTaskSettings(name);
+    CAPTURE(name);
+    REQUIRE_FALSE(setTaskSettings(name, R"({"update_model": true, "method": {"name": "No Such Method"}})"));
+    REQUIRE(getMessages().find("No Such Method") != std::string::npos);
+    REQUIRE(getTaskSettings(name) == taskSettings);
+  }
+  for (const std::string& name : { "Time-Course", "Metabolic Control Analysis", "Linear Noise Approximation" })
+  {
+    auto taskSettings = getTaskSettings(name);
+    CAPTURE(name);
+    // an optimization method
+    REQUIRE_FALSE(setTaskSettings(name, R"({"update_model": true, "method": {"name": "Random Search"}})"));
+    REQUIRE(getTaskSettings(name) == taskSettings);
+  }
 }
 
 TEST_CASE("setOptSettings species in the objective", "[copasijs][optimization][opt_settings]")

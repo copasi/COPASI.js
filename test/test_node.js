@@ -198,6 +198,14 @@ test('optSettings setter round trip, method switch and objective', async () => {
     const valid = instance.optSettings;
     instance.optSettings = { method: { name: 'Particle Swarm' }, objective: '{Values[nope]}' };
     assert.deepEqual(instance.optSettings, valid);
+
+    // the generic task settings use the same functions
+    assert.deepEqual(instance.getTaskSettings('Optimization'), instance.optSettings);
+    assert.ok(instance.setTaskSettings('Optimization', { objective: '{Values[x1].InitialValue}*2' }));
+    assert.equal(instance.optSettings.objective, '{Values[x1].InitialValue}*2');
+    const timeCourse = instance.getTaskSettings('Time-Course');
+    assert.equal(instance.setTaskSettings('Time-Course', { method: { name: 'Particle Swarm' } }), false);
+    assert.deepEqual(instance.getTaskSettings('Time-Course'), timeCourse);
     assert.match(instance.getMessages(), /Values\[nope\]/);
 
     instance.destroy();

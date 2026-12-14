@@ -964,14 +964,22 @@ std::string computeValidationSteadyState(const std::string& experimentName);
 std::string getCurrentValidationFit(bool computeCurrentSolution=true);
 
 /// @brief returns the settings of a task as json string
+///
+/// For Optimization, Metabolic Control Analysis and Linear Noise
+/// Approximation this is the output of getOptSettings, getMcaSettings and
+/// getLNASettings.
 /// @param taskName the name of the task to get
 /// @return the settings of the task as json string
 std::string getTaskSettings(const std::string& taskName);
 
 /// @brief sets the settings of a task from a json string
+///
+/// Optimization, Metabolic Control Analysis and Linear Noise Approximation
+/// are set with setOptSettings, setMcaSettings and setLNASettings. A method
+/// name that is not valid for the task fails the call without changes.
 /// @param taskName the name of the task to set
 /// @param settings the settings as json string
-/// @return true if successful
+/// @return true if successful; on failure the reason is in the messages
 bool setTaskSettings(const std::string& taskName, const std::string& settings);
 
 /// @brief returns the names of all available methods for a task

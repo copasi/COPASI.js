@@ -915,7 +915,11 @@ class COPASI {
     }
 
     /**
-     * Retrieves the task setttings for the given task
+     * Retrieves the task settings for the given task.
+     *
+     * For Optimization, Metabolic Control Analysis and Linear Noise
+     * Approximation this is the same as {@link COPASI#optSettings},
+     * `getMcaSettings` and `getLNASettings`.
      * @param {string} taskName the name of the task to get
      * @returns {object} the settings of the task as object
      */
@@ -924,11 +928,17 @@ class COPASI {
         return JSON.parse(this.Module.getTaskSettings(taskName));
     }
     
-    /** 
-     * Sets the task settings for the given task
+    /**
+     * Sets the task settings for the given task.
+     *
+     * Optimization, Metabolic Control Analysis and Linear Noise
+     * Approximation are set as by {@link COPASI#optSettings},
+     * `setMcaSettings` and `setLNASettings`. A method name that is not valid
+     * for the task fails the call and changes nothing.
      * @param {string} taskName the name of the task to set
      * @param {object|string} settings the settings as object or json string
-     * @returns {boolean} true if successful
+     * @returns {boolean} true if successful; otherwise the reason is in
+     *          {@link COPASI#getMessages}
      */
     setTaskSettings(taskName, settings)
     {

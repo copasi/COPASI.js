@@ -3429,16 +3429,32 @@ void resetAll()
   pModel->applyInitialValues();
 }
 
+static bool settingsError(const std::string& function, const std::string& error);
+static bool checkMethodName(const CCopasiTask& task, const ordered_json& settings, CTaskEnum::Method& type, std::string& error);
+
 bool setMethod(const std::string& taskName, const std::string& methodName)
 {
   ensureModel();
 
   auto& taskList = *pDataModel->getTaskList();
   if (taskList.getIndex(taskName) == C_INVALID_INDEX)
-    return false;
+    return settingsError("setMethod", "unknown task '" + taskName + "'");
 
   auto& task = (*pDataModel->getTaskList())[taskName];
-  return task.setMethodType(CTaskEnum::MethodName.toEnum(methodName));
+
+  // the same check as the settings functions
+  ordered_json settings;
+  settings["method"]["name"] = methodName;
+  CTaskEnum::Method type;
+  std::string error;
+  if (!checkMethodName(task, settings, type, error))
+    return settingsError("setMethod", error);
+
+  // UnsetMethod: the name of the current method, nothing to change
+  if (type == CTaskEnum::Method::UnsetMethod)
+    return true;
+
+  return task.setMethodType(type);
 }
 
 bool runTask(const std::string& taskName, bool useInitialValues)

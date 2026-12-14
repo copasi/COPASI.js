@@ -988,6 +988,17 @@ TEST_CASE("setOptSettings on HimmelblauFunction.cps", "[copasijs][optimization][
     REQUIRE_FALSE(setTaskSettings(name, R"({"update_model": true, "method": {"name": "Random Search"}})"));
     REQUIRE(getTaskSettings(name) == taskSettings);
   }
+
+  // setMethod checks the same way
+  auto timeCourse = getTaskSettings("Time-Course");
+  REQUIRE_FALSE(setMethod("Time-Course", "No Such Method"));
+  REQUIRE(getMessages().find("No Such Method") != std::string::npos);
+  REQUIRE_FALSE(setMethod("Time-Course", "Random Search"));
+  REQUIRE_FALSE(setMethod("No Such Task", "Random Search"));
+  REQUIRE(getMessages().find("No Such Task") != std::string::npos);
+  REQUIRE(getTaskSettings("Time-Course") == timeCourse);
+  REQUIRE(setMethod("Optimization", "Random Search"));
+  REQUIRE(optMethodName() == "Random Search");
 }
 
 TEST_CASE("setOptSettings species in the objective", "[copasijs][optimization][opt_settings]")

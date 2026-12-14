@@ -990,7 +990,8 @@ std::vector<std::string> getAvailableMethods(const std::string& taskName);
 /// @brief sets the method of a task
 /// @param taskName the name of the task to set the method for
 /// @param methodName the name of the method to set @see getAvailableMethods for available methods
-/// @return true if successful
+/// @return true if successful; an unknown task or a method that is not valid
+///         for the task changes nothing, the reason is in the messages
 bool setMethod(const std::string& taskName, const std::string& methodName);
 
 /// @brief runs the named task and returns true if successful

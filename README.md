@@ -28,6 +28,16 @@ console.log(copasi.simulateEx(0, 10, 11));
 
 In a browser, fetch the model and pass its text to `loadModel`.
 
+## Saving a model
+
+`saveModel` returns the model in its current state: by default the COPASI file as a string. With `{ type: "sbml" }` (optionally `level` and `version`, default 3 and 1) or `{ type: "sedml" }` it returns SBML or SED-ML, and with `{ type: "combine" }` a COMBINE archive as `Uint8Array`, which also holds the experiment data of a parameter estimation. `loadCombineArchive` accepts such bytes as well as a path:
+
+```javascript
+const archive = copasi.saveModel({ type: "combine" });
+fs.writeFileSync("model.omex", archive);
+copasi.loadCombineArchive(archive);
+```
+
 ## Simulation results as a float matrix
 
 By default, `simulate`, `simulateEx`, and `simulateYaml` return every recorded value inside the JSON object, under `columns`. For long time courses that conversion is the expensive part.

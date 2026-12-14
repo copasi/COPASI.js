@@ -159,6 +159,40 @@ std::string loadCombineArchive(const std::string& modelFile);
 /// @return the model info as string
 std::string loadModel(const std::string& modelString);
 
+/// @brief loads a model from the bytes of a COMBINE archive
+///
+/// Writes the bytes to a temporary file, loads it like loadCombineArchive
+/// and deletes the file.
+/// @param bytes the archive content
+/// @return the model info as string
+std::string loadCombineArchiveFromBytes(const std::string& bytes);
+
+/// @brief returns the model as file content
+///
+/// The model is saved in its current state: after a run that can include
+/// end values written into initial values; call reset() / resetAll() first
+/// to save the loaded values. The options are a JSON object (all optional):
+///
+/// ```json
+/// {
+///   "type": "copasi",          // copasi (default), sbml, sedml or combine
+///   "level": 3, "version": 1,  // sbml (default L3V1), sedml (default L1V4),
+///                              // combine: the SBML file
+///   "model_location": "model.xml", // sedml: where the SBML model is
+///   "include_copasi": true,    // combine only
+///   "include_sbml": true,
+///   "include_data": true,      // experiment data files
+///   "include_sedml": false,
+///   "sedml_level": 1, "sedml_version": 4
+/// }
+/// ```
+///
+/// Keys that do not apply to the type and unknown keys are ignored.
+/// @param options the options as JSON string; empty for the COPASI format
+/// @return the file content (for combine binary zip data); empty on error,
+///         with the reason in the messages (getMessages)
+std::string saveModel(const std::string& options = "");
+
 /// @brief creates a new empty model
 /// @return the model info as string
 std::string newModel();

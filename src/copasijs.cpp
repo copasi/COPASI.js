@@ -77,6 +77,11 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <set>
 #include <map>
 #include <optional>
+#include <filesystem>
+#include <stdexcept>
+#include <fstream>
+#include <chrono>
+#include <random>
 
 #ifdef __cplusplus
 #define EXTERN extern "C"
@@ -3403,6 +3408,237 @@ std::string newModel()
   return buildModelInfo().dump(mIndent);
 }
 
+// A file in the temp directory (MEMFS /tmp in the browser) that is removed
+// when the object goes out of scope, on success and error paths alike.
+class TempFile
+{
+public:
+  explicit TempFile(const std::string& extension)
+  {
+    static unsigned long counter = 0;
+    std::random_device rd;
+    std::error_code ec;
+    std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec)
+      dir = ".";
+    std::ostringstream name;
+    name << "copasijs-" << ++counter << "-" << std::hex << rd() << extension;
+    mPath = (dir / name.str()).string();
+  }
+
+  ~TempFile()
+  {
+    std::error_code ec;
+    std::filesystem::remove(mPath, ec);
+  }
+
+  TempFile(const TempFile&) = delete;
+  TempFile& operator=(const TempFile&) = delete;
+
+  const std::string& path() const { return mPath; }
+
+private:
+  std::string mPath;
+};
+
+static bool readBinaryFile(const std::string& fileName, std::string& content)
+{
+  std::ifstream in(std::filesystem::u8path(fileName), std::ios::binary);
+  if (!in)
+    return false;
+  std::ostringstream buffer;
+  buffer << in.rdbuf();
+  content = buffer.str();
+  return !in.bad();
+}
+
+static bool writeBinaryFile(const std::string& fileName, const std::string& content)
+{
+  std::ofstream out(std::filesystem::u8path(fileName), std::ios::binary | std::ios::trunc);
+  if (!out)
+    return false;
+  out.write(content.data(), static_cast<std::streamsize>(content.size()));
+  out.close();
+  return !out.fail();
+}
+
+static void addError(const std::string& text)
+{
+  CCopasiMessage(CCopasiMessage::ERROR, "%s", text.c_str());
+}
+
+// Reads an optional key of a JSON object (bool, integer or string): missing
+// or null gives the fallback; a value of another JSON type throws
+// std::invalid_argument naming the key.
+template <typename T>
+static T optionalJsonValue(const ordered_json& object, const char* key, T fallback)
+{
+  auto it = object.find(key);
+  if (it == object.end() || it->is_null())
+    return fallback;
+
+  if constexpr (std::is_same_v<T, bool>)
+  {
+    if (!it->is_boolean())
+      throw std::invalid_argument(std::string("'") + key + "' must be true or false");
+  }
+  else if constexpr (std::is_integral_v<T>)
+  {
+    if (!it->is_number_integer())
+      throw std::invalid_argument(std::string("'") + key + "' must be an integer");
+  }
+  else
+  {
+    if (!it->is_string())
+      throw std::invalid_argument(std::string("'") + key + "' must be a string");
+  }
+
+  return it->get<T>();
+}
+
+// saveModel; isBinary tells the JS binding whether to return bytes. Each
+// type reads only its own options, so keys of other types are ignored.
+static std::string saveModelImpl(const std::string& optionsText, bool* isBinary)
+{
+  if (isBinary != nullptr)
+    *isBinary = false;
+
+  CCopasiMessage::clearDeque();
+
+  if (pDataModel == nullptr || pDataModel->getModel() == nullptr)
+  {
+    addError("saveModel: no model loaded");
+    return {};
+  }
+
+  std::string type;
+
+  try
+  {
+    ordered_json options = ordered_json::object();
+    if (!optionsText.empty())
+    {
+      try
+      {
+        options = ordered_json::parse(optionsText);
+      }
+      catch (std::exception& e)
+      {
+        throw std::invalid_argument(std::string("Invalid options JSON: ") + e.what());
+      }
+    }
+    if (!options.is_object())
+      throw std::invalid_argument("Options must be a JSON object");
+
+    type = optionalJsonValue<std::string>(options, "type", "copasi");
+    std::transform(type.begin(), type.end(), type.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    std::string result;
+
+    if (type == "copasi")
+    {
+      result = pDataModel->saveModelToString(nullptr);
+    }
+    else if (type == "sbml")
+    {
+      const int level = optionalJsonValue(options, "level", 3);
+      const int version = optionalJsonValue(options, "version", 1);
+      result = pDataModel->exportSBMLToString(nullptr, level, version);
+    }
+    else if (type == "sedml")
+    {
+      const int level = optionalJsonValue(options, "level", 1);
+      const int version = optionalJsonValue(options, "version", 4);
+      const std::string location = optionalJsonValue<std::string>(options, "model_location", "model.xml");
+      if (location.empty())
+        throw std::invalid_argument("Option 'model_location' must not be empty");
+      result = pDataModel->exportSEDMLToString(nullptr, level, version, location);
+    }
+    else if (type == "combine")
+    {
+      const bool includeCopasi = optionalJsonValue(options, "include_copasi", true);
+      const bool includeSbml = optionalJsonValue(options, "include_sbml", true);
+      const bool includeData = optionalJsonValue(options, "include_data", true);
+      const bool includeSedml = optionalJsonValue(options, "include_sedml", false);
+      // level / version are those of the SBML file
+      const int level = optionalJsonValue(options, "level", 3);
+      const int version = optionalJsonValue(options, "version", 1);
+      const int sedmlLevel = optionalJsonValue(options, "sedml_level", 1);
+      const int sedmlVersion = optionalJsonValue(options, "sedml_version", 4);
+
+      if (!includeCopasi && !includeSbml)
+        throw std::invalid_argument("A COMBINE archive needs include_copasi or include_sbml");
+      if (includeSedml && !includeSbml)
+        throw std::invalid_argument("include_sedml needs include_sbml (the SED-ML refers to the SBML file)");
+
+      TempFile archive(".omex");
+      if (!pDataModel->exportCombineArchive(archive.path(), includeCopasi, includeSbml,
+                                            includeData, includeSedml, true, nullptr,
+                                            level, version, sedmlLevel, sedmlVersion))
+      {
+        addError("saveModel: exporting the COMBINE archive failed");
+        return {};
+      }
+      if (!readBinaryFile(archive.path(), result))
+      {
+        addError("saveModel: reading the COMBINE archive failed");
+        return {};
+      }
+      if (isBinary != nullptr)
+        *isBinary = true;
+    }
+    else
+    {
+      throw std::invalid_argument("Unknown type '" + type + "', expected copasi, sbml, sedml or combine");
+    }
+
+    if (result.empty())
+      addError("saveModel: exporting the model as " + type + " failed");
+
+    return result;
+  }
+  catch (CCopasiException&)
+  {
+    addError("saveModel: exporting the model as " + type + " failed");
+  }
+  catch (std::exception& e)
+  {
+    addError(std::string("saveModel: ") + e.what());
+  }
+
+  if (isBinary != nullptr)
+    *isBinary = false;
+  return {};
+}
+
+std::string saveModel(const std::string& options)
+{
+  return saveModelImpl(options, nullptr);
+}
+
+std::string loadCombineArchiveFromBytes(const std::string& bytes)
+{
+  auto fail = [](const std::string& text)
+  {
+    CCopasiMessage::clearDeque();
+    addError(text);
+    ordered_json modelInfo;
+    modelInfo["status"] = "error";
+    modelInfo["messages"] = keptMessages();
+    return modelInfo.dump(mIndent);
+  };
+
+  if (bytes.empty())
+    return fail("loadCombineArchive: no archive data");
+
+  TempFile archive(".omex");
+  if (!writeBinaryFile(archive.path(), bytes))
+    return fail("loadCombineArchive: writing the archive to a temporary file failed");
+
+  return loadCombineArchive(archive.path());
+}
+
 void reset()
 {
   if (pDataModel == nullptr)
@@ -6428,6 +6664,21 @@ void setAutoUpdateModel(bool autoUpdate)
 }
 
 #ifdef __EMSCRIPTEN__
+// String for copasi / sbml / sedml, a Uint8Array copy for combine (a JS
+// string would corrupt the zip), null on error.
+static emscripten::val saveModelToJs(const std::string& options)
+{
+  bool isBinary = false;
+  std::string result = saveModelImpl(options, &isBinary);
+  if (result.empty())
+    return emscripten::val::null();
+  if (!isBinary)
+    return emscripten::val(result);
+  emscripten::val view(emscripten::typed_memory_view(
+    result.size(), reinterpret_cast<const unsigned char*>(result.data())));
+  return emscripten::val::global("Uint8Array").new_(view);
+}
+
 EMSCRIPTEN_BINDINGS(copasi_binding)
 {
   register_vector<int>("IntVector");
@@ -6449,6 +6700,11 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("applyModelChanges", &applyModelChanges);
   emscripten::function("loadFromFile", &loadFromFile);
   emscripten::function("loadCombineArchive", &loadCombineArchive);
+  emscripten::function("loadCombineArchiveFromBytes", &loadCombineArchiveFromBytes);
+  emscripten::function("saveModel", optional_override([]()
+    { return saveModelToJs(std::string()); }));
+  emscripten::function("saveModel", optional_override([](const std::string& options)
+    { return saveModelToJs(options); }));
   emscripten::function("loadModel", &loadModel);
   emscripten::function("newModel", &newModel);
   emscripten::function("reset", &reset);

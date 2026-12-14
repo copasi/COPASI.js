@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <filesystem>
+#include <regex>
 
 
 class Instance {
@@ -2571,6 +2573,178 @@ TEST_CASE("preserve setting for volume and unit changes", "[copasijs][preserve]"
       REQUIRE(getValue("X") == Approx(x0));
     }
   }
+}
+
+// saveModel / loadCombineArchiveFromBytes
+
+static size_t countTempArchives()
+{
+  size_t count = 0;
+  std::error_code ec;
+  for (auto& entry : std::filesystem::directory_iterator(std::filesystem::temp_directory_path(), ec))
+  {
+    const std::string name = entry.path().filename().string();
+    if (name.rfind("copasijs-", 0) == 0 && name.size() > 5
+        && name.compare(name.size() - 5, 5, ".omex") == 0)
+      ++count;
+  }
+  return count;
+}
+
+// A .cps file names the time it was written; drop that line to compare saves.
+static std::string withoutTimestamp(const std::string& cps)
+{
+  return std::regex_replace(cps, std::regex("<!-- generated with COPASI[^>]*-->"), "");
+}
+
+static bool containsText(const std::string& haystack, const std::string& needle)
+{
+  return haystack.find(needle) != std::string::npos;
+}
+
+TEST_CASE("saveModel writes COPASI, SBML and SED-ML and rejects invalid options", "[copasijs][save]")
+{
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(!model.empty());
+  const auto species = getFloatingSpeciesNames();
+  const auto reactions = getReactionNames();
+  const auto speciesIds = getFloatingSpeciesIds();
+  const auto reactionIds = getReactionIds();
+  REQUIRE(!species.empty());
+
+  // default and explicit COPASI format; reload gives the same model
+  const std::string cps = saveModel();
+  CAPTURE(getMessages(0, ""));
+  REQUIRE(cps.rfind("<?xml", 0) == 0);
+  REQUIRE(containsText(cps, "<COPASI"));
+  REQUIRE(withoutTimestamp(saveModel(R"({"type":"COPASI"})")) == withoutTimestamp(cps));
+
+  // SBML: default L3V1, explicit L2V4
+  const std::string sbml = saveModel(R"({"type":"sbml"})");
+  CAPTURE(getMessages(0, ""));
+  REQUIRE(containsText(sbml, "<sbml"));
+  REQUIRE(containsText(sbml, R"(level="3")"));
+  REQUIRE(containsText(sbml, R"(version="1")"));
+  const std::string sbml24 = saveModel(R"({"type":"sbml","level":2,"version":4})");
+  REQUIRE(containsText(sbml24, R"(level="2")"));
+  REQUIRE(containsText(sbml24, R"(version="4")"));
+
+  // SED-ML: default L1V4 with model.xml, explicit L1V3 and model location
+  const std::string sedml = saveModel(R"({"type":"sedml"})");
+  CAPTURE(getMessages(0, ""));
+  REQUIRE(containsText(sedml, "<sedML"));
+  REQUIRE(containsText(sedml, R"(level="1")"));
+  REQUIRE(containsText(sedml, R"(version="4")"));
+  REQUIRE(containsText(sedml, R"(source="model.xml")"));
+  const std::string sedml13 = saveModel(
+    R"({"type":"sedml","level":1,"version":3,"model_location":"brusselator.xml"})");
+  REQUIRE(containsText(sedml13, R"(version="3")"));
+  REQUIRE(containsText(sedml13, R"(source="brusselator.xml")"));
+  // level / version are passed on as given; COPASI decides what it writes
+  REQUIRE(containsText(saveModel(R"({"type":"sedml","version":5})"), R"(version="5")"));
+
+  // saving does not change the model; text formats reload
+  REQUIRE(getFloatingSpeciesNames() == species);
+  REQUIRE(getFloatingSpeciesIds() == speciesIds);
+  REQUIRE(getReactionIds() == reactionIds);
+  REQUIRE(!loadModel(sbml).empty());
+  REQUIRE(getFloatingSpeciesNames().size() == species.size());
+  REQUIRE(getReactionNames().size() == reactions.size());
+  REQUIRE(!loadModel(sbml24).empty());
+  REQUIRE(getFloatingSpeciesNames().size() == species.size());
+  REQUIRE(!loadModel(cps).empty());
+  REQUIRE(getFloatingSpeciesNames() == species);
+  REQUIRE(getReactionNames() == reactions);
+
+  // invalid options (SBML level / version are checked by COPASI): empty
+  // result and the reason in the messages
+  for (const char* options : {
+         R"({"type":"sbml","level":3,"version":3})",
+         R"({"type":"sbml","level":4,"version":1})",
+         R"({"type":"sbml","level":"3"})",
+         R"({"type":"sedml","model_location":""})",
+         R"({"type":"pdf"})",
+         R"({"type":)",
+         R"([1, 2])",
+         R"({"type":"combine","include_copasi":false,"include_sbml":false})",
+         R"({"type":"combine","include_sbml":false,"include_sedml":true})",
+         R"({"type":"combine","include_data":"yes"})" })
+  {
+    CAPTURE(options);
+    REQUIRE(saveModel(options).empty());
+    const std::string messages = getMessages(0, "");
+    CAPTURE(messages);
+    REQUIRE(containsText(messages, "saveModel"));
+  }
+
+  // keys that do not apply to the type are ignored
+  REQUIRE(withoutTimestamp(saveModel(R"({"type":"copasi","level":"x","include_sbml":false})"))
+          == withoutTimestamp(saveModel()));
+}
+
+TEST_CASE("saveModel writes a COMBINE archive that loads from bytes with its fit", "[copasijs][save][parameter_estimation]")
+{
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/LM-test1.cps"));
+  REQUIRE(!model.empty());
+  const size_t tempBefore = countTempArchives();
+
+  const auto experiments = getExperimentNames();
+  REQUIRE(!experiments.empty());
+  std::vector<std::vector<std::vector<double>>> data;
+  for (const auto& name : experiments)
+    data.push_back(getExperimentData(name));
+  const std::string fitItems = getFitItems();
+
+  const std::string archive = saveModel(R"({"type":"combine"})");
+  CAPTURE(getMessages(0, ""));
+  REQUIRE(archive.size() > 4);
+  REQUIRE(archive.compare(0, 4, std::string("PK\x03\x04", 4)) == 0);
+  REQUIRE(containsText(archive, "mmspect3.txt"));
+  REQUIRE(!containsText(archive, "sedml/simulation.xml"));
+  REQUIRE(countTempArchives() == tempBefore);
+
+  const std::string withoutData = saveModel(R"({"type":"combine","include_data":false})");
+  REQUIRE(!withoutData.empty());
+  REQUIRE(withoutData.size() < archive.size());
+  REQUIRE(!containsText(withoutData, "mmspect3.txt"));
+
+  const std::string withSedml = saveModel(
+    R"({"type":"combine","include_sedml":true,"sedml_level":1,"sedml_version":3})");
+  CAPTURE(getMessages(0, ""));
+  REQUIRE(!withSedml.empty());
+  REQUIRE(containsText(withSedml, "sedml/simulation.xml"));
+
+  const std::string onlySbml = saveModel(
+    R"({"type":"combine","include_copasi":false,"include_data":false,"level":2,"version":4})");
+  REQUIRE(!onlySbml.empty());
+  REQUIRE(!containsText(onlySbml, "copasi/model.cps"));
+  REQUIRE(containsText(onlySbml, "sbml/model.xml"));
+
+  // the exports leave the loaded fit working
+  REQUIRE(setMethod("Parameter Estimation", "Current Solution Statistics"));
+  REQUIRE(runParameterEstimation(true));
+  REQUIRE(getExperimentData(experiments[0]) == data[0]);
+
+  // load from bytes: same experiments and data, and the fit runs
+  const std::string info = loadCombineArchiveFromBytes(archive);
+  CAPTURE(info, getMessages(0, ""));
+  REQUIRE(!containsText(info, R"("status": "error")"));
+  REQUIRE(countTempArchives() == tempBefore);
+  REQUIRE(getExperimentNames() == experiments);
+  for (size_t i = 0; i < experiments.size(); ++i)
+    REQUIRE(getExperimentData(experiments[i]) == data[i]);
+  REQUIRE(getFitItems() == fitItems);
+  REQUIRE(setMethod("Parameter Estimation", "Current Solution Statistics"));
+  REQUIRE(runParameterEstimation(true));
+  REQUIRE(!getFitStatistic().empty());
+
+  // invalid bytes report an error
+  const std::string bad = loadCombineArchiveFromBytes("not a zip file");
+  REQUIRE(containsText(bad, R"("status": "error")"));
+  REQUIRE(containsText(loadCombineArchiveFromBytes(""), R"("status": "error")"));
+  REQUIRE(countTempArchives() == tempBefore);
 }
 
 #ifdef _MSC_VER

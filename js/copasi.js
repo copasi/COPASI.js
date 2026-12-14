@@ -195,12 +195,45 @@ class COPASI {
     /**
      * Loads a model from a COMBINE archive.
      *
-     * @param {string} path the path to the COMBINE archive
+     * @param {string|Uint8Array|ArrayBuffer} pathOrBytes the path to the
+     *        COMBINE archive (in the module's file system), or its content
+     *        (e.g. from saveModel({type: 'combine'}) or a fetch)
      * @returns model information as an object
      */
-    loadCombineArchive(path)
+    loadCombineArchive(pathOrBytes)
     {
-        return JSON.parse(this.Module.loadCombineArchive(path));
+        if (typeof pathOrBytes === 'string')
+            return JSON.parse(this.Module.loadCombineArchive(pathOrBytes));
+        const bytes = pathOrBytes instanceof ArrayBuffer
+            ? new Uint8Array(pathOrBytes)
+            : pathOrBytes;
+        return JSON.parse(this.Module.loadCombineArchiveFromBytes(bytes));
+    }
+
+    /**
+     * Returns the model as file content, in its current state (after a run
+     * this can include end values written into initial values; call reset()
+     * or resetAll() first to save the loaded values).
+     *
+     * @param {object} [options] all optional:
+     *   - `type`: 'copasi' (default), 'sbml', 'sedml' or 'combine'
+     *   - `level`, `version`: of the type's language (SBML default 3/1,
+     *     SED-ML default 1/4); for 'combine' those of the SBML file
+     *   - `model_location`: 'sedml' only, where the SBML model is
+     *     (default 'model.xml')
+     *   - `include_copasi`, `include_sbml`, `include_data` (default true),
+     *     `include_sedml` (default false), `sedml_level`, `sedml_version`
+     *     (default 1/4): 'combine' only
+     * @returns {string|Uint8Array} a string for 'copasi', 'sbml' and 'sedml';
+     *          the zip archive as Uint8Array for 'combine'
+     * @throws {Error} on invalid options or when the export fails
+     */
+    saveModel(options = {})
+    {
+        const result = this.Module.saveModel(JSON.stringify(options ?? {}));
+        if (result === null || result === undefined)
+            throw new Error(this.Module.getMessages().trim() || 'saveModel failed');
+        return result;
     }
 
     /**

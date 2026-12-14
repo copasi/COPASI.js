@@ -174,6 +174,32 @@ export interface ModelInfo {
 }
 
 /**
+ * Options of saveModel. `level` / `version` belong to the language of the
+ * type (SBML, default L3V1; SED-ML, default L1V4); in a COMBINE archive they
+ * are those of the SBML file. Keys that do not apply to the type are ignored.
+ */
+export interface SaveModelOptions {
+    /** copasi (default), sbml, sedml or combine */
+    type?: 'copasi' | 'sbml' | 'sedml' | 'combine';
+    level?: number;
+    version?: number;
+    /** sedml: where the SBML model is (the model source), default "model.xml" */
+    model_location?: string;
+    /** combine: include the COPASI file (default true) */
+    include_copasi?: boolean;
+    /** combine: include the SBML file (default true) */
+    include_sbml?: boolean;
+    /** combine: include the experiment data files (default true) */
+    include_data?: boolean;
+    /** combine: include a SED-ML file (default false; needs include_sbml) */
+    include_sedml?: boolean;
+    /** combine: SED-ML level (default 1) */
+    sedml_level?: number;
+    /** combine: SED-ML version (default 4) */
+    sedml_version?: number;
+}
+
+/**
  * A bound of an optimization / fit item: a number when finite, otherwise
  * "-inf", "inf", a percentage such as "-10%", or the CN of a model object.
  */
@@ -256,7 +282,9 @@ export default class COPASI {
     loadExample(path: string) : ModelInfo;
     loadModel(modelCode: string): ModelInfo;
     newModel(): ModelInfo;
-    loadCombineArchive(modelFile: string): ModelInfo;
+    loadCombineArchive(pathOrBytes: string | Uint8Array | ArrayBuffer): ModelInfo;
+    saveModel(options: SaveModelOptions & { type: 'combine' }): Uint8Array;
+    saveModel(options?: SaveModelOptions & { type?: 'copasi' | 'sbml' | 'sedml' }): string;
     applyModelChanges(changes: ModelChanges | string): ModelInfo;
     selectionList: string[];
     readonly selectedValues: number[];

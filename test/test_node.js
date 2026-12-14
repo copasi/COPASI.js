@@ -295,6 +295,80 @@ test('fit helpers and experiment data for LM-test1 example', async () => {
     instance.destroy();
 });
 
+test('saveModel formats and loading a COMBINE archive from bytes', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+
+    assert.equal(instance.loadExample('/LM-test1.cps').status, 'success');
+    const names = instance.experimentNames;
+    const species = instance.floatingSpeciesNames;
+
+    // text formats are strings and load again
+    const cps = instance.saveModel();
+    assert.equal(typeof cps, 'string');
+    assert.ok(cps.includes('<COPASI'));
+    const sbml = instance.saveModel({ type: 'sbml', level: 2, version: 4 });
+    assert.equal(typeof sbml, 'string');
+    assert.match(sbml, /level="2"/);
+    const sedml = instance.saveModel({ type: 'sedml', model_location: 'm.xml' });
+    assert.match(sedml, /source="m\.xml"/);
+
+    // invalid options throw with the reason
+    assert.throws(() => instance.saveModel({ type: 'pdf' }), /Unknown type/);
+    assert.throws(() => instance.saveModel({ type: 'sbml', level: 3, version: 3 }), /saveModel/);
+
+    // data edited in the browser (written to the module's file system) goes
+    // into the archive and comes back from the bytes
+    const name = names[0];
+    const mapping = instance.getExperimentDefinition(name).mapping;
+    const rows = instance.getExperimentData(name).slice(0, 10);
+    const column = (role) => mapping.findIndex((entry) => entry.role === role);
+    const fileRows = rows.map((row) => {
+        const fileRow = new Array(mapping.length).fill(0);
+        fileRow[column('Time')] = row[0];
+        fileRow[column('dependent')] = row[1];
+        fileRow[column('independent')] = row[2];
+        return fileRow;
+    });
+    assert.equal(instance.setExperimentData(name, '/save-model-data.txt', fileRows), true);
+    // COPASI orders experiments by data file when it loads an archive, so
+    // compare by name
+    const sorted = [...names].sort();
+    const dataByName = () => Object.fromEntries(sorted.map((n) => [n, instance.getExperimentData(n)]));
+    const data = dataByName();
+
+    const archive = instance.saveModel({ type: 'combine' });
+    assert.ok(archive instanceof Uint8Array);
+    assert.deepEqual(Array.from(archive.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
+
+    assert.equal(instance.loadModel(sbml).status, 'success');
+    assert.equal(instance.floatingSpeciesNames.length, species.length);
+
+    // Uint8Array and ArrayBuffer both load
+    for (const bytes of [archive, archive.slice().buffer]) {
+        const info = instance.loadCombineArchive(bytes);
+        assert.equal(info.status, 'success', info.messages);
+        assert.deepEqual([...instance.experimentNames].sort(), sorted);
+        assert.deepEqual(dataByName(), data);
+    }
+    assert.equal(instance.setMethod('Parameter Estimation', 'Current Solution Statistics'), true);
+    assert.equal(instance.runParameterEstimation(), true);
+
+    // written to a file, the archive loads by path as well
+    const file = '/save-model.omex';
+    Module.FS.writeFile(file, archive);
+    assert.equal(instance.loadCombineArchive(file).status, 'success');
+    assert.deepEqual([...instance.experimentNames].sort(), sorted);
+
+    // no temporary archive is left behind
+    assert.deepEqual(Module.FS.readdir('/tmp').filter((f) => f.startsWith('copasijs-')), []);
+
+    assert.equal(instance.loadCombineArchive(new Uint8Array([1, 2, 3])).status, 'error');
+
+    // cleanup
+    instance.destroy();
+});
+
 test('validation data for LM-test1-validation example', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

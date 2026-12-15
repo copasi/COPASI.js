@@ -138,6 +138,30 @@ class COPASI {
     }
 
     /**
+     * Makes the current state the initial state.
+     *
+     * Copies the current values of species, compartments and global
+     * quantities into their initial values; the model's initial time is
+     * kept. Afterwards {@link COPASI#reset} returns to this state, while
+     * {@link COPASI#resetAll} still returns to the model as loaded or last
+     * changed by {@link COPASI#applyModelChanges}.
+     */
+    updateInitialState() {
+        this.Module.updateInitialState();
+    }
+
+    /**
+     * Makes the initial state the current state: copies the initial values
+     * into the current values, the opposite of
+     * {@link COPASI#updateInitialState}. Unlike {@link COPASI#reset} it uses
+     * the model's initial values as they are now (a run that updates the
+     * model writes its end state there).
+     */
+    applyInitialState() {
+        this.Module.applyInitialState();
+    }
+
+    /**
      * Advances the model by one step.
      *
      * The step continues from the model's current state, which is labelled
@@ -352,8 +376,9 @@ class COPASI {
      *
      * Species, compartments and global quantities that change during a run
      * go back to their initial values: as loaded or last set by
-     * {@link COPASI#applyModelChanges}, or by {@link COPASI#setValue} on an
-     * initial value (e.g. `[S1]_0`). Constants such as parameters keep their
+     * {@link COPASI#applyModelChanges}, by {@link COPASI#setValue} on an
+     * initial value (e.g. `[S1]_0`) or by
+     * {@link COPASI#updateInitialState}. Constants such as parameters keep their
      * current values; use {@link COPASI#resetAll} to reset them too.
      */
     reset() {

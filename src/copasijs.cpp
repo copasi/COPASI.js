@@ -1885,7 +1885,8 @@ ordered_json buildModelInfo()
     ordered_json c;
     c["name"] = compartment.getObjectName();
     c["id"] = compartment.getSBMLId();
-    c["size"] = compartment.getInitialValue();
+    c["initial_size"] = compartment.getInitialValue();
+    c["size"] = compartment.getValue();
     c["type"] = CModelEntity::StatusName[compartment.getStatus()];
     c["initial_expression"] = expressionToString(compartment.getInitialExpressionPtr());
     c["expression"] = expressionToString(compartment.getExpressionPtr());
@@ -1914,6 +1915,8 @@ ordered_json buildModelInfo()
     r["id"] = reaction.getSBMLId();
     r["reversible"] = reaction.isReversible();
     r["scheme"] = reaction.getReactionScheme();
+    r["flux"] = reaction.getFlux();
+    r["particle_flux"] = reaction.getParticleFlux();
 
     std::vector<json> localParameters;
     auto& fun_params = reaction.getFunctionParameters();
@@ -2446,6 +2449,14 @@ static CCompartment* findCompartmentByNameOrId(CModel* pModel, const std::string
   return findBySbmlId(vec, nameOrId);
 }
 
+// The initial size of a compartment in a model change: "initial_size", or
+// "size" (older name, kept so existing code keeps working). Model info reports
+// both, "initial_size" and the current "size".
+static bool jsonGetCompartmentSize(const ordered_json& item, double& size)
+{
+  return jsonGetNumber(item, "initial_size", size) || jsonGetNumber(item, "size", size);
+}
+
 static std::string applyCompartmentAttributes(CModel* pModel, CCompartment* compartment, const ordered_json& item)
 {
   auto error = renameIfRequested(pModel->getCompartments(), compartment, item);
@@ -2453,7 +2464,7 @@ static std::string applyCompartmentAttributes(CModel* pModel, CCompartment* comp
     return error;
   applyNewId(compartment, item);
   double size = 0;
-  if (jsonGetNumber(item, "size", size))
+  if (jsonGetCompartmentSize(item, size))
   {
     changeCompartmentSize(pModel, compartment, [&]
       {
@@ -3042,7 +3053,7 @@ std::string applyModelChanges(const std::string& json)
     for (const auto& item : compartments.creates)
     {
       double size = 1.0;
-      jsonGetNumber(item, "size", size);
+      jsonGetCompartmentSize(item, size);
       auto* compartment = pModel->createCompartment(jsonGetString(item, "name"), size);
       if (compartment == nullptr)
         return fail("Failed to create compartment '" + jsonGetString(item, "name") + "'");
@@ -3662,6 +3673,50 @@ void resetAll()
   if (set == nullptr || pModel == nullptr)
     return;
   set->updateModel();
+  pModel->applyInitialValues();
+}
+
+namespace
+{
+size_t initialStateTimeIndex(const CMathContainer& container);
+}
+
+void updateInitialState()
+{
+  ensureModel();
+  auto* pModel = pDataModel ? pDataModel->getModel() : nullptr;
+  if (pModel == nullptr)
+    return;
+
+  // like CModel::stateToIntialState, but the model keeps its initial time
+  // (as after a run), so the next simulate() still starts at it
+  pModel->compileIfNecessary(nullptr);
+  auto& container = pModel->getMathContainer();
+  const size_t timeIndex = initialStateTimeIndex(container);
+  container.fetchInitialState();
+  const double initialTime = container.getInitialState()[timeIndex];
+
+  container.fetchState();
+  container.setInitialState(container.getState(false));
+  container.getInitialState()[timeIndex] = initialTime;
+  container.updateInitialValues(CCore::Framework::ParticleNumbers);
+  container.pushInitialState();
+  pModel->refreshActiveParameterSet();
+
+  // the new initial state is what reset() returns to; resetAll() still goes
+  // back to the model as loaded or last changed by applyModelChanges
+  if (auto* set = getNamedParameterSet(pModel, kResetSnapshot))
+    set->refreshFromModel(false);
+}
+
+void applyInitialState()
+{
+  ensureModel();
+  auto* pModel = pDataModel ? pDataModel->getModel() : nullptr;
+  if (pModel == nullptr)
+    return;
+
+  pModel->compileIfNecessary(nullptr);
   pModel->applyInitialValues();
 }
 
@@ -6709,6 +6764,8 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("newModel", &newModel);
   emscripten::function("reset", &reset);
   emscripten::function("resetAll", &resetAll);
+  emscripten::function("updateInitialState", &updateInitialState);
+  emscripten::function("applyInitialState", &applyInitialState);
   emscripten::function("simulate", optional_override([]()
     { return simulate(true); }));
   emscripten::function("simulate", optional_override([](bool includeData)

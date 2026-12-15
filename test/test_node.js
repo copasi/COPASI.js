@@ -505,6 +505,57 @@ test('reset and resetAll after applyModelChanges', async () => {
     instance.destroy();
 });
 
+test('model info sizes and fluxes; updateInitialState and applyInitialState', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    const loaded = instance.loadModel(data);
+    assert.equal(loaded.status, 'success');
+    const compartment = loaded.compartments[0];
+    assert.equal(typeof compartment.initial_size, 'number');
+    assert.equal(typeof compartment.size, 'number');
+
+    // "initial_size" sets the initial size ("size" still works too)
+    const changed = instance.applyModelChanges({ compartments: [{ name: compartment.name, initial_size: 2.5 }] });
+    assert.equal(changed.status, 'success');
+    assert.equal(changed.compartments[0].initial_size, 2.5);
+
+    // after a run the fluxes are those of the end state
+    instance.simulateEx(0, 10, 11);
+    const reactions = instance.modelInfo.reactions;
+    assert.ok(reactions.length > 0);
+    for (const reaction of reactions) {
+        assert.equal(typeof reaction.flux, 'number');
+        assert.equal(typeof reaction.particle_flux, 'number');
+        assert.ok(Math.abs(reaction.flux - instance.getValue(reaction.name)) <= 1e-9 * Math.max(1, Math.abs(reaction.flux)));
+        assert.ok(Array.isArray(reaction.local_parameters));
+    }
+
+    // a run that does not update the model leaves the initial state alone
+    instance.resetAll();
+    const x0 = instance.getValue('X');
+    const runWithoutUpdate = () => instance.simulateYaml({ update_model: false, problem: { Duration: 5, StepNumber: 2 } });
+    runWithoutUpdate();
+    const xEnd = instance.getValue('X');
+    assert.notEqual(xEnd, x0);
+    assert.equal(instance.getValue('[X]_0'), x0);
+    instance.applyInitialState();
+    assert.equal(instance.getValue('X'), x0);
+    runWithoutUpdate();
+    instance.updateInitialState();
+    assert.ok(Math.abs(instance.getValue('[X]_0') - xEnd) < 1e-9);
+    instance.applyInitialState();
+    assert.ok(Math.abs(instance.getValue('X') - xEnd) < 1e-9);
+    // reset returns to the new initial state, resetAll to the loaded model
+    instance.simulateEx(0, 5, 2);
+    instance.reset();
+    assert.ok(Math.abs(instance.getValue('X') - xEnd) < 1e-9);
+    instance.resetAll();
+    assert.equal(instance.getValue('X'), x0);
+
+    instance.destroy();
+});
+
 test('errors of a failed 2D run are readable with getMessages', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

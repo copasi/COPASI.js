@@ -1871,6 +1871,40 @@ TEST_CASE("Review findings", "[copasijs][review]")
         REQUIRE(getValue(names[0]) == Approx(before + 1.5));
     }
 
+    SECTION("model info: initial and current compartment size, reaction fluxes")
+    {
+        Instance instance;
+        auto loaded = ordered_json::parse(loadFromFile(getTestFile("../example_files/brusselator.cps")));
+        REQUIRE(loaded["status"] == "success");
+        const std::string compartment = loaded["compartments"][0]["name"];
+        REQUIRE(loaded["compartments"][0].contains("initial_size"));
+        REQUIRE(loaded["compartments"][0].contains("size"));
+
+        // "initial_size" sets the initial size
+        ordered_json patch;
+        patch["compartments"] = ordered_json::array({ {{"name", compartment}, {"initial_size", 2.5}} });
+        auto changed = ordered_json::parse(applyModelChanges(patch.dump()));
+        CAPTURE(changed.dump());
+        REQUIRE(changed["status"] == "success");
+        REQUIRE(changed["compartments"][0]["initial_size"].get<double>() == Approx(2.5));
+
+        // after a run the fluxes are those of the end state
+        simulateEx(0, 10, 11);
+        auto info = ordered_json::parse(getModelInfo());
+        REQUIRE(info["status"] == "success");
+        REQUIRE(!info["reactions"].empty());
+        bool anyFlux = false;
+        for (auto& reaction : info["reactions"])
+        {
+            CAPTURE(reaction.dump());
+            REQUIRE(reaction["flux"].is_number());
+            REQUIRE(reaction["particle_flux"].is_number());
+            REQUIRE(reaction["flux"].get<double>() == Approx(getValue(reaction["name"].get<std::string>())));
+            anyFlux = anyFlux || reaction["flux"].get<double>() != 0;
+        }
+        REQUIRE(anyFlux);
+    }
+
     SECTION("renamed creates keep numeric values")
     {
         Instance instance;
@@ -1899,7 +1933,9 @@ TEST_CASE("Review findings", "[copasijs][review]")
         {
             if (item["name"] == "vat")
             {
-                REQUIRE(item["size"].get<double>() == Approx(4.5));
+                // created with the older key "size": it sets the initial size
+                REQUIRE(item["initial_size"].get<double>() == Approx(4.5));
+                REQUIRE(item["size"].is_number());
                 foundVat = true;
             }
             if (item["name"] == "hold")
@@ -2306,6 +2342,52 @@ TEST_CASE("reset and resetAll after setValue and model changes", "[copasijs][res
     run();
     resetAll();
     REQUIRE(getValue("X") == Approx(x0));
+  }
+
+  SECTION("updateInitialState: reset keeps the new initial state, resetAll undoes it")
+  {
+    run();
+    const double xEnd = getValue("X");
+    REQUIRE(xEnd != Approx(x0));
+    updateInitialState();
+    REQUIRE(getValue("[X]_0") == Approx(xEnd));
+    // the initial time stays (the current time is the run's end time)
+    auto info = ordered_json::parse(getModelInfo());
+    REQUIRE(info["model"]["initial_time"].get<double>() == Approx(0));
+    REQUIRE(nextRunStartsAt() == Approx(xEnd));
+    run();
+    reset();
+    REQUIRE(getValue("X") == Approx(xEnd));
+    resetAll();
+    REQUIRE(getValue("X") == Approx(x0));
+  }
+
+  SECTION("updateInitialState and applyInitialState without update model")
+  {
+    // a run that does not update the model leaves the initial state alone
+    auto runWithoutUpdate = []
+    {
+      ordered_json yaml;
+      yaml["update_model"] = false;
+      yaml["problem"]["Duration"] = 5;
+      yaml["problem"]["StepNumber"] = 2;
+      simulateYaml(yaml.dump(), false);
+    };
+    runWithoutUpdate();
+    const double xEnd = getValue("X");
+    REQUIRE(xEnd != Approx(x0));
+    REQUIRE(getValue("[X]_0") == Approx(x0));
+
+    applyInitialState();
+    REQUIRE(getValue("X") == Approx(x0));
+    REQUIRE(getValue("[X]_0") == Approx(x0));
+
+    runWithoutUpdate();
+    REQUIRE(getValue("X") == Approx(xEnd));
+    updateInitialState();
+    REQUIRE(getValue("[X]_0") == Approx(xEnd));
+    applyInitialState();
+    REQUIRE(getValue("X") == Approx(xEnd));
   }
 
   SECTION("setValue on a local parameter survives a run and reset, not resetAll")

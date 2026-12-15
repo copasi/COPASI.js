@@ -201,8 +201,8 @@ std::string newModel();
 ///
 /// Species, compartments and global quantities that change during a run go
 /// back to their initial values: as loaded or last set by applyModelChanges,
-/// or by setValue on an initial value (e.g. "[S1]_0"). Constants (fixed
-/// values, local parameters) keep their current values.
+/// by setValue on an initial value (e.g. "[S1]_0") or by updateInitialState().
+/// Constants (fixed values, local parameters) keep their current values.
 void reset();
 
 /// @brief resets the model completely
@@ -211,6 +211,22 @@ void reset();
 /// after loading or after the last applyModelChanges, undoing all setValue
 /// changes since.
 void resetAll();
+
+/// @brief makes the current state the initial state
+///
+/// Copies the current values of species, compartments and global quantities
+/// into their initial values (like COPASI's "update initial state from
+/// current state"). The model's initial time is kept. reset() returns to the
+/// new initial state afterwards; resetAll() still returns to the model as
+/// loaded or last changed by applyModelChanges.
+void updateInitialState();
+
+/// @brief makes the initial state the current state
+///
+/// Copies the initial values into the current values; the opposite of
+/// updateInitialState(). Unlike reset(), it uses the model's initial values
+/// as they are now (a run with "update model" writes its end state there).
+void applyInitialState();
 
 
 /// @brief applies a yaml string to the model

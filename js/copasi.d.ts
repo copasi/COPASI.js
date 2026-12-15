@@ -28,22 +28,32 @@ export interface SpeciesInfo {
 export interface CompartmentInfo {
     id: string;
     name: string;
+    /** initial size */
+    initial_size: number;
+    /** current size (after a run: its end state) */
     size: number;
     type: string;
     initial_expression: string;
     expression: string;
 }
-export interface LocalParamterInfo {
+export interface LocalParameterInfo {
     name: string;
     value: number;
 }
+
+/** @deprecated misspelled name of `LocalParameterInfo` */
+export type LocalParamterInfo = LocalParameterInfo;
 
 export interface ReactionInfo {
     id: string;
     name: string;
     reversible: boolean;
     scheme: string;
-    local_paramters: LocalParamterInfo[];
+    /** current flux in concentration per time (after a run: its end state) */
+    flux: number;
+    /** current flux in particle numbers per time (after a run: its end state) */
+    particle_flux: number;
+    local_parameters: LocalParameterInfo[];
 }
 
 export interface ModelName
@@ -105,6 +115,9 @@ export interface CompartmentChange {
     id?: string;
     new_name?: string;
     new_id?: string;
+    /** initial size */
+    initial_size?: number;
+    /** older name of `initial_size` (used when `initial_size` is not given) */
     size?: number;
     type?: string;
     initial_expression?: string;
@@ -276,6 +289,14 @@ export default class COPASI {
 
     reset(): void;
     resetAll(): void;
+    /**
+     * Makes the current state the initial state (the model's initial time is
+     * kept). Afterwards reset() returns to it; resetAll() still returns to the
+     * model as loaded or last changed by applyModelChanges.
+     */
+    updateInitialState(): void;
+    /** Makes the initial state the current state; the opposite of updateInitialState(). */
+    applyInitialState(): void;
     readonly version: string;
     autoUpdateModel: boolean;
     _vectorToArray(v: any): any[];

@@ -31,9 +31,8 @@
 *.out
 *.app
 
-# specs and plans
-/tasks/
-*SPEC*md
+*.md
+!README.md
 
 # temp files
 

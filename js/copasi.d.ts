@@ -261,6 +261,20 @@ export interface LyapunovResult {
     messages?: string;
 }
 
+/** A conserved moiety, as returned by getMoieties(). */
+export interface Moiety {
+    /** Display name of the dependent species. */
+    dependent_species: string;
+    /** Total from the initial values, in the model's quantity unit. */
+    total_amount: number;
+    /** Total in particles. */
+    total_number: number;
+    /** The model's quantity unit, e.g. "µmol". */
+    unit: string;
+    /** The conservation relation, e.g. "A + B - 2*C". */
+    expression: string;
+}
+
 export interface FitExperimentResult {
     name: string;
     type: string;
@@ -414,6 +428,8 @@ export default class COPASI {
     runLNA(useInitialValues?: boolean): boolean;
     runLyapunov(useInitialValues?: boolean): boolean;
     getLyapunovResults(): LyapunovResult;
+    /** Conserved moieties of the model; no task is run. */
+    getMoieties(): Moiety[];
 
     runOptimization(useInitialValues?: boolean): boolean;
     get optItems(): OptItem[];

@@ -1086,3 +1086,49 @@ test('Lyapunov exponents: settings, run and results', async () => {
 
     instance.destroy();
 });
+
+test('conserved moieties', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/MAPK-HF96-layout.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    let moieties = instance.getMoieties();
+    assert.ok(Array.isArray(moieties) && moieties.length > 0);
+    for (const m of moieties) {
+        assert.equal(m.unit, 'µmol');
+        assert.ok(m.expression.startsWith(m.dependent_species), m.expression);
+        assert.ok(Number.isFinite(m.total_amount) && Number.isFinite(m.total_number));
+    }
+
+    // the totals follow the initial values
+    const dependent = moieties[0].dependent_species;
+    const before = moieties[0].total_amount;
+    const species = instance.modelInfo.species.find((s) => s.name === dependent);
+    const volume = instance.modelInfo.compartments.find((c) => c.name === species.compartment).initial_size;
+    instance.setValue(dependent, species.initial_concentration + 1);
+    moieties = instance.getMoieties();
+    assert.ok(Math.abs(moieties[0].total_amount - (before + volume)) < 1e-9 * Math.abs(before + volume));
+
+    instance.newModel();
+    assert.deepEqual(instance.getMoieties(), []);
+    instance.destroy();
+});
+
+test('conserved moieties of NF-kappaB.cps', { skip: largeModelsOnly }, async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/NF-kappaB.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    const moieties = instance.getMoieties();
+    assert.equal(moieties.length, 1);
+    // total NF-kB; which member COPASI makes dependent depends on its
+    // reduction of the stoichiometry, so compare the members
+    const members = moieties[0].expression.split(' + ').sort();
+    assert.deepEqual(members, ['IKKIkBa-NF-kB', 'IKKIkBb-NF-kB', 'IKKIkBe-NF-kB', 'IkBa-NF-kB', 'IkBan-NF-kBn',
+        'IkBb-NF-kB', 'IkBbn-NF-kBn', 'IkBe-NF-kB', 'IkBen-NF-kBn', 'NF-kB', 'NF-kBn'].sort());
+    assert.ok(members.includes(moieties[0].dependent_species));
+    assert.ok(Math.abs(moieties[0].total_amount - 0.1) < 1e-6, String(moieties[0].total_amount));
+    instance.destroy();
+});

@@ -68,6 +68,9 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <copasi/steadystate/CEigen.h>
 #include <copasi/lyap/CLyapTask.h>
 #include <copasi/lyap/CLyapProblem.h>
+#include <copasi/model/CMoiety.h>
+#include <copasi/model/CMetabNameInterface.h>
+#include <copasi/utilities/CUnit.h>
 #include <regex>
 #include <cstring>
 #include <limits>
@@ -4780,6 +4783,51 @@ std::string getLyapunovResults()
   return result.dump(mIndent);
 }
 
+std::string getMoieties()
+{
+  ordered_json result = ordered_json::array();
+  ensureModel();
+  auto* pModel = pDataModel != nullptr ? pDataModel->getModel() : nullptr;
+  if (pModel == nullptr)
+    return result.dump(mIndent);
+
+  const std::string unit = CUnit::prettyPrint(pModel->getQuantityUnit());
+  const CMathContainer& container = pModel->getMathContainer();
+
+  // the initial particle number of a species from the math container, which
+  // holds the values set since the last compile
+  auto initialNumber = [&](const CMetab* pMetab) -> double
+  {
+    const CMathObject* pObject = container.getMathObject(pMetab->getInitialValueReference());
+    if (pObject != nullptr && pObject->getValuePointer() != nullptr)
+      return *static_cast<const C_FLOAT64*>(pObject->getValuePointer());
+    return pMetab->getInitialValue();
+  };
+
+  for (const auto& moiety : pModel->getMoieties())
+  {
+    const auto& equation = moiety.getEquation();
+    if (equation.empty())
+      continue;
+
+    // the first member is the dependent species (coefficient 1)
+    double number = 0;
+    for (const auto& member : equation)
+      number += member.first * initialNumber(member.second);
+
+    ordered_json entry;
+    entry["dependent_species"] = CMetabNameInterface::getDisplayName(pModel, *equation.front().second, false);
+    entry["total_amount"] = number * pModel->getNumber2QuantityFactor();
+    entry["total_number"] = number;
+    entry["unit"] = unit;
+    entry["expression"] = moiety.getDescription(pModel);
+    result.push_back(entry);
+  }
+
+  return result.dump(mIndent);
+}
+
+
 // Converts an optimization bound to JSON: a number when the bound is a finite
 // numeric literal, otherwise the original string ("-inf", "inf" or an object CN),
 // so that the value can be passed back to setOptItemFromJson unchanged.
@@ -6917,6 +6965,7 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getLNAResults", &getLNAResults);
   emscripten::function("runLyapunov", &runLyapunov);
   emscripten::function("getLyapunovResults", &getLyapunovResults);
+  emscripten::function("getMoieties", &getMoieties);
   emscripten::function("getLNASettings", &getLNASettings);
   emscripten::function("setLNASettings", &setLNASettings);
   emscripten::function("runOptimization", &runOptimization);

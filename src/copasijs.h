@@ -370,6 +370,25 @@ bool runLyapunov(bool useInitialValues=true);
 /// before any run: `{ "status": "error", "messages": "..." }`.
 std::string getLyapunovResults();
 
+/// @brief returns the conserved moieties (mass conservation relations) of the
+/// model as JSON array; no task is run
+///
+/// ```json
+/// [
+///   {
+///     "dependent_species": "IKKIkBb-NF-kB",
+///     "total_amount": 0.1,
+///     "total_number": 6.02214076e+16,
+///     "unit": "\u00b5mol",
+///     "expression": "IKKIkBb-NF-kB + NF-kB + NF-kBn + ..."
+///   }
+/// ]
+/// ```
+///
+/// The totals use the current initial values; `total_amount` is in the
+/// model's quantity unit, `total_number` in particles.
+std::string getMoieties();
+
 /// @brief runs the Optimization task
 /// @param useInitialValues if true the initial values are used, otherwise the current state is used
 /// @return boolean indicating success

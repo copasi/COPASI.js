@@ -1008,6 +1008,32 @@ class COPASI {
     }
 
     /**
+     * Returns the conserved moieties (mass conservation relations) of the
+     * model. No task is run: COPASI determines them when the model changes.
+     * @returns {object[]} one entry per moiety
+     *
+     * ```json
+     * [
+     *   {
+     *     "dependent_species": "IKKIkBb-NF-kB",
+     *     "total_amount": 0.1,
+     *     "total_number": 6.02214076e+16,
+     *     "unit": "µmol",
+     *     "expression": "IKKIkBb-NF-kB + NF-kB + NF-kBn + ..."
+     *   }
+     * ]
+     * ```
+     *
+     * The totals use the current initial values: `total_amount` in the
+     * model's quantity unit (`unit`), `total_number` in particles. They can be
+     * negative when members have negative coefficients.
+     */
+    getMoieties()
+    {
+        return JSON.parse(this.Module.getMoieties());
+    }
+
+    /**
      * Retrieves the task settings for the given task.
      *
      * For Optimization, Metabolic Control Analysis and Linear Noise

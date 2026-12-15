@@ -1837,6 +1837,57 @@ TEST_CASE("Test LNA error", "[copasijs][lna]")
 
 }
 
+TEST_CASE("Conserved moieties", "[copasijs][moieties]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/MAPK-HF96-layout.cps"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  auto moieties = ordered_json::parse(getMoieties());
+  CAPTURE(moieties.dump(2));
+  REQUIRE(moieties.is_array());
+  REQUIRE(!moieties.empty());
+
+  for (const auto& m : moieties)
+  {
+    REQUIRE(m["dependent_species"].is_string());
+    REQUIRE(!m["dependent_species"].get<std::string>().empty());
+    REQUIRE(m["unit"] == "\xC2\xB5mol");
+    // totals can be negative: members can have negative coefficients
+    REQUIRE(std::isfinite(m["total_amount"].get<double>()));
+    // the expression starts with the dependent species (coefficient 1)
+    REQUIRE(m["expression"].get<std::string>().rfind(m["dependent_species"].get<std::string>(), 0) == 0);
+    // particle numbers: amount in umol times Avogadro's number * 1e-6
+    REQUIRE(std::abs(m["total_number"].get<double>() / m["total_amount"].get<double>() / 6.02214076e17 - 1) < 1e-6);
+  }
+
+  // the totals follow the initial values of the species
+  const std::string dependent = moieties[0]["dependent_species"].get<std::string>();
+  const double before = moieties[0]["total_amount"].get<double>();
+  auto info = ordered_json::parse(getModelInfo());
+  double concentration = 0;
+  double volume = 0;
+  for (const auto& sp : info["species"])
+    if (sp["name"] == dependent)
+    {
+      concentration = sp["initial_concentration"].get<double>();
+      for (const auto& c : info["compartments"])
+        if (c["name"] == sp["compartment"])
+          volume = c["initial_size"].get<double>();
+    }
+  REQUIRE(volume > 0);
+  setValue(dependent, concentration + 1);
+  moieties = ordered_json::parse(getMoieties());
+  CAPTURE(moieties.dump(2));
+  REQUIRE(std::abs(moieties[0]["total_amount"].get<double>() - (before + volume)) < 1e-9 * (before + volume));
+
+  // a model without moieties
+  newModel();
+  REQUIRE(ordered_json::parse(getMoieties()) == ordered_json::array());
+}
+
 TEST_CASE("Lyapunov exponents", "[copasijs][lyapunov]")
 {
   using nlohmann::ordered_json;

@@ -32,3 +32,4 @@ there in code, so they need no model file:
    mca
    lna
    lyapunov
+   moieties

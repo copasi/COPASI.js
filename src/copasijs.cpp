@@ -66,6 +66,8 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <copasi/utilities/CDirEntry.h>
 
 #include <copasi/steadystate/CEigen.h>
+#include <copasi/lyap/CLyapTask.h>
+#include <copasi/lyap/CLyapProblem.h>
 #include <regex>
 #include <cstring>
 #include <limits>
@@ -1062,6 +1064,10 @@ void updateInitialValuesCached(CModel* model, const CDataObject* changedObject, 
 }
 }
 
+// Messages of the last failed Lyapunov run; empty after a successful run and
+// after loading a model (clearLists).
+static std::string mLyapunovError;
+
 void destroyAPI()
 {
   clearLists();
@@ -1076,6 +1082,7 @@ void destroyAPI()
 void clearLists()
 {
   clearInitialSequences();
+  mLyapunovError.clear();
   mFloatingSpecies.clear();
   mFloatingSpeciesIdMap.clear();
   mFloatingSpeciesOrder.clear();
@@ -4698,6 +4705,81 @@ std::string getLNAResults(bool scaled)
   return result.dump(mIndent);
 }
 
+bool runLyapunov(bool useInitialValues)
+{
+  auto* task = getTaskPtr<CLyapTask>("Lyapunov Exponents");
+  if (task == nullptr)
+  {
+    mLyapunovError = "no Lyapunov Exponents task";
+    return false;
+  }
+
+  CCopasiMessage::clearDeque();
+  bool success = false;
+  try
+  {
+    success = task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr)
+      && task->process(useInitialValues);
+  }
+  catch (...)
+  {
+    success = false;
+  }
+
+  try
+  {
+    task->restore(success);
+  }
+  catch (...)
+  {
+  }
+
+  if (!success)
+  {
+    mLyapunovError = keptMessages();
+    if (mLyapunovError.empty())
+      mLyapunovError = "The Lyapunov exponents could not be calculated.";
+    return false;
+  }
+
+  mLyapunovError.clear();
+  return true;
+}
+
+std::string getLyapunovResults()
+{
+  ordered_json result;
+  auto* task = getTaskPtr<CLyapTask>("Lyapunov Exponents");
+
+  if (!mLyapunovError.empty())
+  {
+    result["status"] = "error";
+    result["messages"] = mLyapunovError;
+    return result.dump(mIndent);
+  }
+
+  if (task == nullptr || !task->resultAvailable())
+  {
+    result["status"] = "error";
+    result["messages"] = "no results";
+    return result.dump(mIndent);
+  }
+
+  // the task keeps room for at least 10 exponents: report only those calculated
+  const auto& exponents = task->exponents();
+  size_t count = std::min(task->numberOfExponentsCalculated(), exponents.size());
+
+  result["status"] = "success";
+  result["exponents"] = ordered_json::array();
+  for (size_t i = 0; i < count; ++i)
+    result["exponents"].push_back(exponents[i]);
+  result["sum"] = task->sumOfExponents();
+  if (task->resultHasDivergence())
+    result["divergence"] = task->averageDivergence();
+
+  return result.dump(mIndent);
+}
+
 // Converts an optimization bound to JSON: a number when the bound is a finite
 // numeric literal, otherwise the original string ("-inf", "inf" or an object CN),
 // so that the value can be passed back to setOptItemFromJson unchanged.
@@ -6833,6 +6915,8 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("setMcaSettings", &setMcaSettings);
   emscripten::function("runLNA", &runLNA);
   emscripten::function("getLNAResults", &getLNAResults);
+  emscripten::function("runLyapunov", &runLyapunov);
+  emscripten::function("getLyapunovResults", &getLyapunovResults);
   emscripten::function("getLNASettings", &getLNASettings);
   emscripten::function("setLNASettings", &setLNASettings);
   emscripten::function("runOptimization", &runOptimization);

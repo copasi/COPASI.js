@@ -31,3 +31,4 @@ there in code, so they need no model file:
    steady-state
    mca
    lna
+   lyapunov

@@ -248,6 +248,19 @@ export interface ValidationSettings {
     threshold: number;
 }
 
+/** Result of getLyapunovResults(). */
+export interface LyapunovResult {
+    status: "success" | "error";
+    /** The calculated exponents, largest first (on success). */
+    exponents?: number[];
+    /** Sum of the exponents (on success). */
+    sum?: number;
+    /** Average divergence; present only when it was requested. */
+    divergence?: number;
+    /** Error messages (on error). */
+    messages?: string;
+}
+
 export interface FitExperimentResult {
     name: string;
     type: string;
@@ -277,6 +290,7 @@ export default class COPASI {
         readonly LinearNoiseApproximation: 'Linear Noise Approximation';
         readonly ParameterEstimation: 'Parameter Estimation';
         readonly Optimization: 'Optimization';
+        readonly LyapunovExponents: 'Lyapunov Exponents';
     };
 
     readonly Module: any;
@@ -398,6 +412,8 @@ export default class COPASI {
     setTaskSettings(taskName: string, settings: object | string): boolean;
     getLNAResults(scaled?: boolean): object;
     runLNA(useInitialValues?: boolean): boolean;
+    runLyapunov(useInitialValues?: boolean): boolean;
+    getLyapunovResults(): LyapunovResult;
 
     runOptimization(useInitialValues?: boolean): boolean;
     get optItems(): OptItem[];

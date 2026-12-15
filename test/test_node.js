@@ -1040,3 +1040,49 @@ test('setValue follows structural model changes', async () => {
 
     instance.destroy();
 });
+
+test('Lyapunov exponents: settings, run and results', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    const task = instance.TaskNames.LyapunovExponents;
+    assert.deepEqual(instance.getLyapunovResults(), { status: 'error', messages: 'no results' });
+
+    const settings = instance.getTaskSettings(task);
+    assert.equal(settings.method.name, 'Wolf Method');
+    assert.ok('TransientTime' in settings.problem);
+
+    // 3 exponents for 2 independent variables fail
+    settings.problem.ExponentNumber = 3;
+    settings.method['Overall time'] = 100;
+    assert.ok(instance.setTaskSettings(task, settings));
+    assert.equal(instance.runLyapunov(), false);
+    let results = instance.getLyapunovResults();
+    assert.equal(results.status, 'error');
+    assert.ok(results.messages.length > 0 && results.messages !== 'no results');
+
+    settings.problem.ExponentNumber = 2;
+    settings.problem.DivergenceRequested = true;
+    assert.ok(instance.setTaskSettings(task, settings));
+    assert.equal(instance.getTaskSettings(task).problem.ExponentNumber, 2);
+    assert.ok(instance.runLyapunov(true));
+    results = instance.getLyapunovResults();
+    assert.equal(results.status, 'success', JSON.stringify(results));
+    assert.equal(results.exponents.length, 2);
+    const [l1, l2] = results.exponents;
+    assert.ok(Math.abs(l1) < 0.05, `largest exponent ${l1}`);
+    assert.ok(l2 < 0, `second exponent ${l2}`);
+    assert.ok(Math.abs(results.sum - (l1 + l2)) < 1e-9);
+    assert.ok(Number.isFinite(results.divergence));
+
+    settings.problem.DivergenceRequested = false;
+    assert.ok(instance.setTaskSettings(task, settings));
+    assert.ok(instance.runLyapunov(true));
+    results = instance.getLyapunovResults();
+    assert.equal(results.status, 'success');
+    assert.ok(!('divergence' in results));
+
+    instance.destroy();
+});

@@ -1837,6 +1837,87 @@ TEST_CASE("Test LNA error", "[copasijs][lna]")
 
 }
 
+TEST_CASE("Lyapunov exponents", "[copasijs][lyapunov]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  const std::string taskName = "Lyapunov Exponents";
+
+  // no run yet
+  auto results = ordered_json::parse(getLyapunovResults());
+  REQUIRE(results["status"] == "error");
+  REQUIRE(results["messages"] == "no results");
+
+  // settings through the generic task settings
+  auto settings = ordered_json::parse(getTaskSettings(taskName));
+  CAPTURE(settings.dump(2));
+  REQUIRE(settings["problem"].contains("ExponentNumber"));
+  REQUIRE(settings["problem"].contains("DivergenceRequested"));
+  REQUIRE(settings["problem"].contains("TransientTime"));
+  REQUIRE(settings["method"]["name"] == "Wolf Method");
+  REQUIRE(settings["method"].contains("Overall time"));
+
+  // the model has 2 independent variables: 3 exponents (the file's setting) fail
+  settings["problem"]["ExponentNumber"] = 3;
+  settings["method"]["Overall time"] = 100.0;
+  REQUIRE(setTaskSettings(taskName, settings.dump()));
+  REQUIRE_FALSE(runLyapunov(true));
+  results = ordered_json::parse(getLyapunovResults());
+  CAPTURE(results.dump(2));
+  REQUIRE(results["status"] == "error");
+  REQUIRE(results["messages"].is_string());
+  REQUIRE(!results["messages"].get<std::string>().empty());
+  REQUIRE(results["messages"] != "no results");
+
+  // a valid run
+  settings["problem"]["ExponentNumber"] = 2;
+  settings["problem"]["DivergenceRequested"] = true;
+  REQUIRE(setTaskSettings(taskName, settings.dump()));
+  auto roundTrip = ordered_json::parse(getTaskSettings(taskName));
+  REQUIRE(roundTrip["problem"]["ExponentNumber"] == 2);
+  REQUIRE(roundTrip["method"]["Overall time"] == 100.0);
+
+  CCopasiMessage::clearDeque();
+  REQUIRE(runLyapunov(true));
+  results = ordered_json::parse(getLyapunovResults());
+  CAPTURE(results.dump(2));
+  REQUIRE(results["status"] == "success");
+  REQUIRE(results["exponents"].size() == 2);
+  double l1 = results["exponents"][0].get<double>();
+  double l2 = results["exponents"][1].get<double>();
+  REQUIRE(std::abs(l1) < 0.05);
+  REQUIRE(l2 < 0);
+  REQUIRE(std::abs(results["sum"].get<double>() - (l1 + l2)) < 1e-9);
+  REQUIRE(results.contains("divergence"));
+  REQUIRE(std::isfinite(results["divergence"].get<double>()));
+
+  // without divergence the key is left out
+  settings["problem"]["DivergenceRequested"] = false;
+  settings["problem"]["ExponentNumber"] = 1;
+  REQUIRE(setTaskSettings(taskName, settings.dump()));
+  REQUIRE(runLyapunov(true));
+  results = ordered_json::parse(getLyapunovResults());
+  CAPTURE(results.dump(2));
+  REQUIRE(results["status"] == "success");
+  REQUIRE(results["exponents"].size() == 1);
+  REQUIRE(!results.contains("divergence"));
+
+  // an invalid method name is rejected
+  ordered_json badMethod;
+  badMethod["method"]["name"] = "No Such Method";
+  REQUIRE_FALSE(setTaskSettings(taskName, badMethod.dump()));
+
+  // loading a model clears the results
+  model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  results = ordered_json::parse(getLyapunovResults());
+  REQUIRE(results["status"] == "error");
+  REQUIRE(results["messages"] == "no results");
+}
+
 
 TEST_CASE("Review findings", "[copasijs][review]")
 {

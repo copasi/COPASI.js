@@ -350,6 +350,26 @@ bool runLNA(bool useInitialValues=true);
 /// ```
 std::string getLNAResults(bool scaled=true);
 
+/// @brief runs the Lyapunov Exponents task with its current settings
+/// @param useInitialValues if true the initial values are used, otherwise the current state is used
+/// @return boolean indicating success; on failure getLyapunovResults returns the messages
+bool runLyapunov(bool useInitialValues=true);
+
+/// @brief returns the results of the last Lyapunov exponents run as JSON string
+///
+/// ```json
+/// {
+///   "status": "success",
+///   "exponents": [0.0012, -0.53],
+///   "sum": -0.5288,
+///   "divergence": -0.529
+/// }
+/// ```
+///
+/// `divergence` is present only when it was requested. After a failed run, or
+/// before any run: `{ "status": "error", "messages": "..." }`.
+std::string getLyapunovResults();
+
 /// @brief runs the Optimization task
 /// @param useInitialValues if true the initial values are used, otherwise the current state is used
 /// @return boolean indicating success

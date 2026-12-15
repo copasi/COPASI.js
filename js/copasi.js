@@ -40,6 +40,8 @@ class COPASI {
         ParameterEstimation: 'Parameter Estimation',
         /** Optimization */
         Optimization: 'Optimization',
+        /** Lyapunov Exponents */
+        LyapunovExponents: 'Lyapunov Exponents',
     };
 
     /**
@@ -970,6 +972,39 @@ class COPASI {
     getLNAResults(scaled = true)
     {
         return JSON.parse(this.Module.getLNAResults(scaled));
+    }
+
+    /**
+     * Runs the Lyapunov Exponents task with its current settings (see
+     * `getTaskSettings('Lyapunov Exponents')` / `setTaskSettings`).
+     * @param {boolean} useInitialValues whether to start from the initial values
+     * @returns {boolean} true if the exponents were calculated; on failure
+     *   `getLyapunovResults()` returns the messages
+     */
+    runLyapunov(useInitialValues = true)
+    {
+        return this.Module.runLyapunov(useInitialValues);
+    }
+
+    /**
+     * Retrieves the results of the last Lyapunov exponents run
+     * @returns {object} the results as object
+     *
+     * ```json
+     * {
+     *   "status": "success",
+     *   "exponents": [0.0012, -0.53],
+     *   "sum": -0.5288,
+     *   "divergence": -0.529
+     * }
+     * ```
+     *
+     * `divergence` is present only when it was requested. After a failed run,
+     * or before any run: `{ "status": "error", "messages": "..." }`.
+     */
+    getLyapunovResults()
+    {
+        return JSON.parse(this.Module.getLyapunovResults());
     }
 
     /**

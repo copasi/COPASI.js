@@ -1969,6 +1969,99 @@ TEST_CASE("Lyapunov exponents", "[copasijs][lyapunov]")
   REQUIRE(results["messages"] == "no results");
 }
 
+TEST_CASE("Elementary flux modes", "[copasijs][efm]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  // the sorted reaction names of a mode
+  auto reactionSet = [](const ordered_json& mode) {
+    std::vector<std::string> names;
+    for (const auto& entry : mode["reactions"])
+      names.push_back(entry["name"].get<std::string>());
+    std::sort(names.begin(), names.end());
+    return names;
+  };
+  auto findMode = [&](const ordered_json& modes, const std::vector<std::string>& names) -> ordered_json {
+    for (const auto& mode : modes)
+      if (reactionSet(mode) == names)
+        return mode;
+    return nullptr;
+  };
+
+  // R1: A -> X, R2: 2X + Y -> 3X, R3: B + X -> Y + D, R4: X -> E
+  auto modes = ordered_json::parse(getElementaryFluxModes());
+  CAPTURE(modes.dump(2));
+  REQUIRE(modes.size() == 2);
+  for (size_t i = 0; i < modes.size(); ++i)
+  {
+    REQUIRE(modes[i]["index"] == i);
+    REQUIRE(modes[i]["reversible"] == false);
+    REQUIRE(modes[i]["reaction_name"].size() == modes[i]["reactions"].size());
+    for (const auto& entry : modes[i]["reactions"])
+      REQUIRE(entry["coefficient"] == 1.0);
+  }
+
+  auto ae = findMode(modes, { "R1", "R4" });
+  REQUIRE(!ae.is_null());
+  REQUIRE(ae["net_reaction"] == "A -> E");
+  REQUIRE(ae["internal_species"] == "X");
+
+  auto bd = findMode(modes, { "R2", "R3" });
+  REQUIRE(!bd.is_null());
+  REQUIRE(bd["net_reaction"] == "B -> D");
+  auto internal = bd["internal_species"].get<std::string>();
+  REQUIRE((internal == "X, Y" || internal == "Y, X"));
+  std::vector<std::string> lines = bd["reaction_name"].get<std::vector<std::string>>();
+  std::sort(lines.begin(), lines.end());
+  REQUIRE(lines == std::vector<std::string>{ "1 * R2", "1 * R3" });
+
+  // repeated calls give the same result
+  REQUIRE(ordered_json::parse(getElementaryFluxModes()) == modes);
+
+  // an empty model has no modes
+  newModel();
+  REQUIRE(ordered_json::parse(getElementaryFluxModes()) == ordered_json::array());
+
+  // the linear pathway X0 = S1 = S2 -> X1: one irreversible mode
+  auto info = ordered_json::parse(applyModelChanges(R"({
+    "model": { "name": "Linear pathway", "quantity_unit": "#" },
+    "compartments": [{ "op": "create", "name": "cell", "size": 1 }],
+    "species": [
+      { "op": "create", "name": "X0", "compartment": "cell", "initial_concentration": 100, "type": "fixed" },
+      { "op": "create", "name": "S1", "compartment": "cell", "initial_concentration": 0 },
+      { "op": "create", "name": "S2", "compartment": "cell", "initial_concentration": 0 },
+      { "op": "create", "name": "X1", "compartment": "cell", "initial_concentration": 0, "type": "fixed" }
+    ],
+    "reactions": [
+      { "op": "create", "name": "v1", "scheme": "X0 = S1" },
+      { "op": "create", "name": "v2", "scheme": "S1 = S2" },
+      { "op": "create", "name": "v3", "scheme": "S2 -> X1" }
+    ]
+  })"));
+  REQUIRE(info["status"] == "success");
+  modes = ordered_json::parse(getElementaryFluxModes());
+  CAPTURE(modes.dump(2));
+  REQUIRE(modes.size() == 1);
+  REQUIRE(reactionSet(modes[0]) == std::vector<std::string>{ "v1", "v2", "v3" });
+  REQUIRE(modes[0]["reversible"] == false);
+  REQUIRE(modes[0]["net_reaction"] == "X0 -> X1");
+
+  // only reversible reactions: a reversible mode
+  info = ordered_json::parse(applyModelChanges(R"({
+    "reactions": [{ "op": "delete", "name": "v3" }, { "op": "create", "name": "v4", "scheme": "S2 = X1" }]
+  })"));
+  REQUIRE(info["status"] == "success");
+  modes = ordered_json::parse(getElementaryFluxModes());
+  CAPTURE(modes.dump(2));
+  REQUIRE(modes.size() == 1);
+  REQUIRE(reactionSet(modes[0]) == std::vector<std::string>{ "v1", "v2", "v4" });
+  REQUIRE(modes[0]["reversible"] == true);
+}
+
 TEST_CASE("Parameter scan settings from a file", "[copasijs][scan]")
 {
   using nlohmann::ordered_json;

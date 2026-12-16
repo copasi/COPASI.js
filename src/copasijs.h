@@ -389,6 +389,27 @@ std::string getLyapunovResults();
 /// model's quantity unit, `total_number` in particles.
 std::string getMoieties();
 
+/// @brief runs the Elementary Flux Modes task and returns the modes as json string
+///
+/// ```json
+/// [
+///   {
+///     "index": 0,
+///     "reaction_name": ["1 * R3", "1 * R2"],
+///     "reversible": false,
+///     "net_reaction": "B -> D",
+///     "internal_species": "Y, X",
+///     "reactions": [{ "name": "R3", "coefficient": 1 }, { "name": "R2", "coefficient": 1 }]
+///   }
+/// ]
+/// ```
+///
+/// An elementary flux mode is a minimal set of reactions that can carry a
+/// steady-state flux. `reaction_name` prints coefficients rounded to
+/// integers; `reactions` has the exact values. On error the array is empty
+/// and the reason is in getMessages().
+std::string getElementaryFluxModes();
+
 /// @brief returns the settings of the parameter scan task as json string
 ///
 /// ```json

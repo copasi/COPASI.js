@@ -1087,6 +1087,37 @@ test('Lyapunov exponents: settings, run and results', async () => {
     instance.destroy();
 });
 
+test('elementary flux modes', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    // R1: A -> X, R2: 2X + Y -> 3X, R3: B + X -> Y + D, R4: X -> E
+    const modes = instance.getElementaryFluxModes();
+    assert.equal(modes.length, 2, JSON.stringify(modes));
+    const byReactions = (names) => modes.find(m => m.reactions.map(r => r.name).sort().join() === names.join());
+    const ae = byReactions(['R1', 'R4']);
+    const bd = byReactions(['R2', 'R3']);
+    assert.ok(ae && bd, JSON.stringify(modes));
+    assert.equal(ae.net_reaction, 'A -> E');
+    assert.equal(ae.internal_species, 'X');
+    assert.equal(bd.net_reaction, 'B -> D');
+    assert.deepEqual(bd.internal_species.split(', ').sort(), ['X', 'Y']);
+    assert.deepEqual([...bd.reaction_name].sort(), ['1 * R2', '1 * R3']);
+    for (const mode of modes) {
+        assert.equal(mode.reversible, false);
+        mode.reactions.forEach(r => assert.equal(r.coefficient, 1));
+    }
+    assert.deepEqual(modes.map(m => m.index), [0, 1]);
+    assert.deepEqual(instance.getElementaryFluxModes(), modes);
+
+    instance.newModel();
+    assert.deepEqual(instance.getElementaryFluxModes(), []);
+
+    instance.destroy();
+});
+
 test('parameter scan: settings, run and results', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

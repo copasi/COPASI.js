@@ -44,6 +44,8 @@ class COPASI {
         LyapunovExponents: 'Lyapunov Exponents',
         /** Parameter Scan */
         Scan: 'Scan',
+        /** Elementary Flux Modes */
+        ElementaryFluxModes: 'Elementary Flux Modes',
     };
 
     /**
@@ -1033,6 +1035,34 @@ class COPASI {
     getMoieties()
     {
         return JSON.parse(this.Module.getMoieties());
+    }
+
+    /**
+     * Runs the Elementary Flux Modes task and returns the modes. An
+     * elementary flux mode is a minimal set of reactions that can carry a
+     * steady-state flux.
+     *
+     * ```json
+     * [
+     *   {
+     *     "index": 0,
+     *     "reaction_name": ["1 * R3", "1 * R2"],
+     *     "reversible": false,
+     *     "net_reaction": "B -> D",
+     *     "internal_species": "Y, X",
+     *     "reactions": [{ "name": "R3", "coefficient": 1 }, { "name": "R2", "coefficient": 1 }]
+     *   }
+     * ]
+     * ```
+     *
+     * `reaction_name` prints the coefficients rounded to integers;
+     * `reactions` has the exact values.
+     * @returns {object[]} the flux modes; empty on error, with the reason in
+     *          {@link COPASI#getMessages}
+     */
+    getElementaryFluxModes()
+    {
+        return JSON.parse(this.Module.getElementaryFluxModes());
     }
 
     /**

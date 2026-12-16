@@ -69,6 +69,9 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <copasi/lyap/CLyapTask.h>
 #include <copasi/lyap/CLyapProblem.h>
 #include <copasi/scan/CScanTask.h>
+#include <copasi/elementaryFluxModes/CEFMTask.h>
+#include <copasi/elementaryFluxModes/CEFMProblem.h>
+#include <copasi/elementaryFluxModes/CFluxMode.h>
 #include <copasi/scan/CScanProblem.h>
 #include <copasi/model/CMoiety.h>
 #include <copasi/model/CMetabNameInterface.h>
@@ -4831,6 +4834,93 @@ std::string getMoieties()
   return result.dump(mIndent);
 }
 
+std::string getElementaryFluxModes()
+{
+  ordered_json modes = ordered_json::array();
+  ensureModel();
+  auto* task = getTaskPtr<CEFMTask>("Elementary Flux Modes");
+  if (task == nullptr || pDataModel->getModel() == nullptr)
+  {
+    settingsError("getElementaryFluxModes", "no Elementary Flux Modes task");
+    return modes.dump(mIndent);
+  }
+
+  // a model without reactions has no modes (the method needs a reaction)
+  if (pDataModel->getModel()->getReactions().size() == 0)
+    return modes.dump(mIndent);
+
+  CCopasiMessage::clearDeque();
+  bool success = false;
+  try
+  {
+    success = task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr)
+      && task->process(true);
+  }
+  catch (...)
+  {
+    success = false;
+  }
+
+  if (success)
+  {
+    const auto& reactions = static_cast<const CEFMProblem*>(task->getProblem())->getReorderedReactions();
+    const auto& fluxModes = task->getFluxModes();
+    for (size_t i = 0; i < fluxModes.size(); ++i)
+    {
+      const auto& mode = fluxModes[i];
+
+      // one "<coefficient> * <reaction>" line per reaction
+      ordered_json names = ordered_json::array();
+      std::stringstream description(task->getFluxModeDescription(mode));
+      std::string line;
+      while (std::getline(description, line))
+      {
+        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back())))
+          line.pop_back();
+        if (!line.empty())
+          names.push_back(line);
+      }
+
+      // the same reactions as data, with the exact coefficients (the
+      // description rounds them to integers)
+      ordered_json entries = ordered_json::array();
+      for (auto it = mode.begin(); it != mode.end(); ++it)
+      {
+        ordered_json entry;
+        entry["name"] = it->first < reactions.size() ? reactions[it->first]->getObjectName() : std::string();
+        entry["coefficient"] = it->second;
+        entries.push_back(entry);
+      }
+
+      ordered_json json;
+      json["index"] = i;
+      json["reaction_name"] = names;
+      json["reversible"] = mode.isReversible();
+      json["net_reaction"] = task->getNetReaction(mode);
+      json["internal_species"] = task->getInternalSpecies(mode);
+      json["reactions"] = entries;
+      modes.push_back(json);
+    }
+  }
+  else
+  {
+    // the reason stays readable through getMessages()
+    auto messages = keptMessages();
+    if (messages.empty())
+      settingsError("getElementaryFluxModes", "the elementary flux modes could not be calculated");
+  }
+
+  try
+  {
+    task->restore(success);
+  }
+  catch (...)
+  {
+  }
+
+  return modes.dump(mIndent);
+}
+
 // ---------------------------------------------------------------------------
 // Parameter scan task
 //
@@ -7810,6 +7900,7 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("runLyapunov", &runLyapunov);
   emscripten::function("getLyapunovResults", &getLyapunovResults);
   emscripten::function("getMoieties", &getMoieties);
+  emscripten::function("getElementaryFluxModes", &getElementaryFluxModes);
   emscripten::function("getScanSettings", &getScanSettings);
   emscripten::function("setScanSettings", &setScanSettings);
   emscripten::function("getScanItems", &getScanItems);

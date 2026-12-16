@@ -261,6 +261,20 @@ export interface LyapunovResult {
     messages?: string;
 }
 
+/** An elementary flux mode, as returned by getElementaryFluxModes(). */
+export interface FluxMode {
+    index: number;
+    /** one "<coefficient> * <reaction>" string per reaction; coefficients rounded to integers */
+    reaction_name: string[];
+    reversible: boolean;
+    /** net conversion, e.g. "B -> D" */
+    net_reaction: string;
+    /** species balanced by the mode, comma-separated, e.g. "Y, X" */
+    internal_species: string;
+    /** the reactions of reaction_name with exact coefficients */
+    reactions: { name: string; coefficient: number }[];
+}
+
 /** A scan item, as used by getScanSettings / setScanSettings. */
 export interface ScanItem {
     /** default "scan"; "parameter_set" when parameter_sets is given */
@@ -360,6 +374,7 @@ export default class COPASI {
         readonly Optimization: 'Optimization';
         readonly LyapunovExponents: 'Lyapunov Exponents';
         readonly Scan: 'Scan';
+        readonly ElementaryFluxModes: 'Elementary Flux Modes';
     };
 
     readonly Module: any;
@@ -485,6 +500,9 @@ export default class COPASI {
     getLyapunovResults(): LyapunovResult;
     /** Conserved moieties of the model; no task is run. */
     getMoieties(): Moiety[];
+
+    /** Runs the Elementary Flux Modes task; empty on error (reason in getMessages()). */
+    getElementaryFluxModes(): FluxMode[];
 
     /** Settings of the parameter scan task (same as getTaskSettings('Scan')). */
     getScanSettings(): ScanSettings;

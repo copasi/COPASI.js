@@ -389,6 +389,81 @@ std::string getLyapunovResults();
 /// model's quantity unit, `total_number` in particles.
 std::string getMoieties();
 
+/// @brief returns the settings of the parameter scan task as json string
+///
+/// ```json
+/// {
+///   "update_model": false,
+///   "scheduled": false,
+///   "subtask": "Steady-State",
+///   "output_during_subtask": false,
+///   "output_specification": [],
+///   "continue_from_current_state": false,
+///   "continue_on_error": false,
+///   "scan_items": [
+///     { "type": "scan", "num_steps": 8, "log": true, "min": 0.01, "max": 100,
+///       "values": [], "use_values": false,
+///       "item": "Values[k].InitialValue", "cn": "CN=Root,..." },
+///     { "type": "repeat", "num_steps": 500 },
+///     { "type": "random", "num_steps": 0, "log": false, "min": 0.1, "max": 0.4,
+///       "distribution": "uniform", "item": "[S]_0", "cn": "CN=Root,..." },
+///     { "type": "parameter_set", "num_steps": 2, "parameter_sets": ["a", "b"] }
+///   ]
+/// }
+/// ```
+///
+/// Items are nested: for each value of the first item, all values of the
+/// next are processed; the subtask runs at every point. For random items
+/// min/max are: uniform lower/upper bound, normal mean/standard deviation,
+/// poisson mean (max unused), gamma shape/scale. Break items are left out.
+std::string getScanSettings();
+
+/// @brief changes the parameter scan task from json in the format of getScanSettings
+///
+/// Only the keys given change; `scan_items` replaces all items. An item's
+/// object is given by its display name (`item`, or `name`) or, when that
+/// does not resolve, by its CN (`cn`, or `object_cn`); a model entity such as
+/// `Values[k]` means its initial value. Giving `values` turns `use_values`
+/// on. A changed subtask without `output_specification` gets COPASI's
+/// default output: During for Time-Course and Cross Section, none for the
+/// others. Everything is checked first: on failure nothing changes.
+/// @return true if successful; on failure the reason is in the messages
+bool setScanSettings(const std::string& json);
+
+/// @brief returns the scan items as json array (see getScanSettings)
+std::string getScanItems();
+
+/// @brief replaces the scan items with the json array given (see setScanSettings)
+bool setScanItems(const std::string& json);
+
+/// @brief appends one scan item given as json object (see setScanSettings)
+bool addScanItem(const std::string& json);
+
+/// @brief runs the parameter scan task and returns the recorded values as json string
+///
+/// @param output json array of names to record (display names, CNs, or the
+///        names the selection list accepts); empty or "null" records the
+///        current selection list
+///
+/// ```json
+/// {
+///   "status": "success",
+///   "num_variables": 2,
+///   "recorded_steps": 3,
+///   "titles": ["[A]_0", "[X]"],
+///   "run_starts": [0],
+///   "columns": [[0.5, 1, 2], [0.5, 1, 2]]
+/// }
+/// ```
+///
+/// Without subtask output there is one row per successful subtask run;
+/// with subtask output (output_specification) the rows the subtask writes
+/// before, during and after each run. `run_starts` lists the row where each
+/// block starts: a new block begins where COPASI separates output (after
+/// each subtask run that writes output, otherwise after each step of an
+/// outer item). Errors: `{"status": "error", "messages": "..."}`.
+std::string runScan(const std::string& output);
+
 /// @brief runs the Optimization task
 /// @param useInitialValues if true the initial values are used, otherwise the current state is used
 /// @return boolean indicating success
@@ -1054,17 +1129,18 @@ std::string getCurrentValidationFit(bool computeCurrentSolution=true);
 
 /// @brief returns the settings of a task as json string
 ///
-/// For Optimization, Metabolic Control Analysis and Linear Noise
-/// Approximation this is the output of getOptSettings, getMcaSettings and
-/// getLNASettings.
+/// For Optimization, Metabolic Control Analysis, Linear Noise
+/// Approximation and Scan this is the output of getOptSettings,
+/// getMcaSettings, getLNASettings and getScanSettings.
 /// @param taskName the name of the task to get
 /// @return the settings of the task as json string
 std::string getTaskSettings(const std::string& taskName);
 
 /// @brief sets the settings of a task from a json string
 ///
-/// Optimization, Metabolic Control Analysis and Linear Noise Approximation
-/// are set with setOptSettings, setMcaSettings and setLNASettings. A method
+/// Optimization, Metabolic Control Analysis, Linear Noise Approximation and
+/// Scan are set with setOptSettings, setMcaSettings, setLNASettings and
+/// setScanSettings. A method
 /// name that is not valid for the task fails the call without changes.
 /// @param taskName the name of the task to set
 /// @param settings the settings as json string

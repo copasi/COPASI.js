@@ -1087,6 +1087,91 @@ test('Lyapunov exponents: settings, run and results', async () => {
     instance.destroy();
 });
 
+test('parameter scan: settings, run and results', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    // the steady state of the brusselator is X = A (all rate constants are 1)
+    const assertXEqualsA = (result) => {
+        const [a, x] = result.columns;
+        a.forEach((value, i) => assert.ok(Math.abs(x[i] - value) < 1e-6 * value, `row ${i}: ${x[i]} vs ${value}`));
+    };
+
+    const task = instance.TaskNames.Scan;
+    // a new subtask gets COPASI's default output: during for a time course only
+    assert.ok(instance.setScanSettings({ subtask: instance.TaskNames.TimeCourse }));
+    assert.deepEqual(instance.getScanSettings().output_specification, ['During']);
+    assert.ok(instance.setScanSettings({
+        subtask: instance.TaskNames.SteadyState,
+        scan_items: [{ item: '[A]_0', values: [0.5, 1, 2] }],
+    }));
+    const settings = instance.getTaskSettings(task);
+    assert.deepEqual(settings, instance.getScanSettings());
+    assert.equal(settings.subtask, 'Steady-State');
+    assert.deepEqual(settings.output_specification, []);
+    assert.equal(settings.scan_items[0].item, '[A]_0');
+    assert.deepEqual(settings.scan_items[0].values, [0.5, 1, 2]);
+    assert.equal(settings.scan_items[0].use_values, true);
+    assert.ok(instance.setTaskSettings(task, settings));
+    assert.deepEqual(instance.getScanSettings(), settings);
+
+    let result = instance.runScan(['[A]_0', '[X]']);
+    assert.equal(result.status, 'success', JSON.stringify(result));
+    assert.deepEqual(result.titles, ['[A]_0', '[X]']);
+    assert.equal(result.recorded_steps, 3);
+    assert.deepEqual(result.run_starts, [0]);
+    assert.deepEqual(result.columns[0], [0.5, 1, 2]);
+    assertXEqualsA(result);
+
+    // output given as CNs
+    const aCN = settings.scan_items[0].cn;
+    result = instance.runScan([aCN, '[X]']);
+    assert.equal(result.status, 'success', JSON.stringify(result));
+    assert.deepEqual(result.titles, [aCN, '[X]']);
+    assert.deepEqual(result.columns[0], [0.5, 1, 2]);
+    assertXEqualsA(result);
+
+    // nested items, random sampling, settings passed to runScan
+    assert.ok(instance.setScanItems([{ type: 'repeat', num_steps: 10 }]));
+    assert.ok(instance.addScanItem({ type: 'random', item: '[A]_0', min: 1, max: 2, distribution: 'uniform' }));
+    assert.equal(instance.getScanItems().length, 2);
+    result = instance.runScan(['[A]_0', '[X]']);
+    assert.equal(result.recorded_steps, 10);
+    result.columns[0].forEach(a => assert.ok(a >= 1 && a <= 2, `${a}`));
+    assertXEqualsA(result);
+
+    // time course rows during each run, in blocks
+    assert.ok(instance.setTaskSettings('Time-Course', { problem: { StepNumber: 10, Duration: 1, OutputStartTime: 0 } }));
+    result = instance.runScan(['Time', '[X]'], {
+        subtask: instance.TaskNames.TimeCourse,
+        scan_items: [{ item: '[A]_0', values: [1, 2] }],
+    });
+    assert.equal(result.status, 'success', JSON.stringify(result));
+    assert.equal(result.run_starts.length, 2);
+    assert.equal(result.recorded_steps, 2 * result.run_starts[1]);
+    assert.equal(result.columns[0][result.run_starts[1]], 0);
+
+    // default output: the selection list
+    result = instance.runScan();
+    assert.deepEqual(result.titles, instance.selectionList);
+
+    // invalid settings change nothing and return an error from runScan
+    const before = instance.getScanSettings();
+    assert.equal(instance.setScanSettings({ subtask: 'No Such Task' }), false);
+    assert.ok(instance.getMessages().includes('not a valid subtask'));
+    assert.equal(instance.setScanItems([{ item: '[NoSuchSpecies]_0' }]), false);
+    assert.deepEqual(instance.getScanSettings(), before);
+    result = instance.runScan(null, { scan_items: [{ type: 'bogus' }] });
+    assert.equal(result.status, 'error');
+    assert.ok(result.messages.includes('bogus'));
+    result = instance.runScan(['nothing']);
+    assert.equal(result.status, 'error');
+
+    instance.destroy();
+});
+
 test('conserved moieties', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

@@ -261,6 +261,60 @@ export interface LyapunovResult {
     messages?: string;
 }
 
+/** A scan item, as used by getScanSettings / setScanSettings. */
+export interface ScanItem {
+    /** default "scan"; "parameter_set" when parameter_sets is given */
+    type?: "scan" | "repeat" | "random" | "parameter_set";
+    /** intervals (scan: num_steps + 1 values) or repeats; set from parameter_sets for parameter_set */
+    num_steps?: number;
+    /** display name of the object (e.g. "Values[k].InitialValue", "[S]_0"); tried before cn */
+    item?: string;
+    /** CN of the object; used when item does not resolve */
+    cn?: string;
+    /** alias of item (input only) */
+    name?: string;
+    /** alias of cn (input only) */
+    object_cn?: string;
+    /** scan: range; random: uniform bounds, normal mean/sd, poisson mean, gamma shape/scale */
+    min?: number;
+    max?: number;
+    log?: boolean;
+    /** scan: explicit values (giving them turns use_values on); a string as COPASI stores it is accepted */
+    values?: number[] | string;
+    use_values?: boolean;
+    distribution?: "uniform" | "normal" | "poisson" | "gamma";
+    /** parameter_set: names of the model's parameter sets */
+    parameter_sets?: string[];
+}
+
+/** Settings of the parameter scan task. */
+export interface ScanSettings {
+    update_model: boolean;
+    scheduled: boolean;
+    /** task name, e.g. "Steady-State" or "Time-Course" */
+    subtask: string;
+    /** COPASI's older flag; output_specification wins when both are given */
+    output_during_subtask: boolean;
+    /** when the subtask writes output; empty: one row per subtask run. A changed subtask without it gets ["During"] for Time-Course / Cross Section, [] otherwise */
+    output_specification: Array<"Before" | "During" | "After"> | string;
+    continue_from_current_state: boolean;
+    continue_on_error: boolean;
+    scan_items: ScanItem[];
+}
+
+/** Result of runScan(). */
+export interface ScanResult {
+    status: "success" | "error";
+    num_variables?: number;
+    recorded_steps?: number;
+    titles?: string[];
+    /** row index where each block starts (a new block after each subtask run that writes output) */
+    run_starts?: number[];
+    columns?: number[][];
+    /** error messages, or messages of failed subtask runs on success */
+    messages?: string;
+}
+
 /** A conserved moiety, as returned by getMoieties(). */
 export interface Moiety {
     /** Display name of the dependent species. */
@@ -305,6 +359,7 @@ export default class COPASI {
         readonly ParameterEstimation: 'Parameter Estimation';
         readonly Optimization: 'Optimization';
         readonly LyapunovExponents: 'Lyapunov Exponents';
+        readonly Scan: 'Scan';
     };
 
     readonly Module: any;
@@ -420,9 +475,9 @@ export default class COPASI {
     getSteadyStateProtocol(): string;
     getSteadyStateStatus(): string;
     getStabilityAnalysis(): string;
-    /** For Optimization, MCA and LNA: the output of their own getters. */
+    /** For Optimization, MCA, LNA and Scan: the output of their own getters. */
     getTaskSettings(taskName: string): object;
-    /** Optimization, MCA and LNA use their own setters; an invalid method name fails without changes. */
+    /** Optimization, MCA, LNA and Scan use their own setters; an invalid method name fails without changes. */
     setTaskSettings(taskName: string, settings: object | string): boolean;
     getLNAResults(scaled?: boolean): object;
     runLNA(useInitialValues?: boolean): boolean;
@@ -430,6 +485,16 @@ export default class COPASI {
     getLyapunovResults(): LyapunovResult;
     /** Conserved moieties of the model; no task is run. */
     getMoieties(): Moiety[];
+
+    /** Settings of the parameter scan task (same as getTaskSettings('Scan')). */
+    getScanSettings(): ScanSettings;
+    /** Changes only the keys given; scan_items replaces all items. On failure nothing changes. */
+    setScanSettings(settings: Partial<ScanSettings> | string): boolean;
+    getScanItems(): ScanItem[];
+    setScanItems(items: ScanItem[] | string): boolean;
+    addScanItem(item: ScanItem | string): boolean;
+    /** Runs the scan, recording output (default: the selection list); settings are applied first. */
+    runScan(output?: string[] | null, settings?: Partial<ScanSettings> | string | null): ScanResult;
 
     runOptimization(useInitialValues?: boolean): boolean;
     get optItems(): OptItem[];

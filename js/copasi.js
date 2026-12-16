@@ -42,6 +42,8 @@ class COPASI {
         Optimization: 'Optimization',
         /** Lyapunov Exponents */
         LyapunovExponents: 'Lyapunov Exponents',
+        /** Parameter Scan */
+        Scan: 'Scan',
     };
 
     /**
@@ -1034,11 +1036,149 @@ class COPASI {
     }
 
     /**
+     * Returns the settings of the parameter scan task (also returned by
+     * `getTaskSettings('Scan')`). The keys follow COPASI's Python package
+     * basico.
+     *
+     * ```json
+     * {
+     *   "update_model": false,
+     *   "scheduled": false,
+     *   "subtask": "Steady-State",
+     *   "output_during_subtask": false,
+     *   "output_specification": [],
+     *   "continue_from_current_state": false,
+     *   "continue_on_error": false,
+     *   "scan_items": [
+     *     { "type": "scan", "num_steps": 8, "log": true, "min": 0.01, "max": 100,
+     *       "values": [], "use_values": false,
+     *       "item": "Values[k].InitialValue", "cn": "CN=Root,..." },
+     *     { "type": "repeat", "num_steps": 500 },
+     *     { "type": "random", "num_steps": 0, "log": false, "min": 0.1, "max": 0.4,
+     *       "distribution": "uniform", "item": "[S]_0", "cn": "CN=Root,..." },
+     *     { "type": "parameter_set", "num_steps": 2, "parameter_sets": ["a", "b"] }
+     *   ]
+     * }
+     * ```
+     *
+     * Items are nested: for each value of the first item all values of the
+     * next are processed, and the subtask runs at every point. For random
+     * items `min`/`max` are: uniform lower/upper bound, normal mean/standard
+     * deviation, poisson mean (`max` unused), gamma shape/scale.
+     * @returns {object} the scan settings
+     */
+    getScanSettings()
+    {
+        return JSON.parse(this.Module.getScanSettings());
+    }
+
+    /**
+     * Changes the parameter scan task (also reached through
+     * `setTaskSettings('Scan', ...)`). Only the keys given change;
+     * `scan_items` replaces all items.
+     *
+     * An item's object is given by its display name (`item`, or `name`) or,
+     * when that does not resolve, its CN (`cn`, or `object_cn`); a model
+     * entity such as `Values[k]` means its initial value. Giving `values`
+     * turns `use_values` on. `output_specification` lists when the subtask
+     * writes output: any of `Before`, `During`, `After` (empty: one row per
+     * subtask run). When the subtask changes and it is not given, it becomes
+     * `['During']` for Time-Course and Cross Section and empty for the other
+     * subtasks, as in COPASI. Everything is checked first: on failure nothing
+     * changes.
+     * @param {object|string} settings the settings as object or JSON string
+     * @returns {boolean} true if successful; otherwise the reason is in
+     *          {@link COPASI#getMessages}
+     */
+    setScanSettings(settings)
+    {
+        if (typeof settings !== 'string') {
+            settings = JSON.stringify(settings);
+        }
+        return this.Module.setScanSettings(settings);
+    }
+
+    /**
+     * Returns the scan items (see {@link COPASI#getScanSettings}).
+     * @returns {object[]} the scan items
+     */
+    getScanItems()
+    {
+        return JSON.parse(this.Module.getScanItems());
+    }
+
+    /**
+     * Replaces the scan items (see {@link COPASI#setScanSettings}).
+     * @param {object[]|string} items the items as array or JSON string
+     * @returns {boolean} true if successful; otherwise the reason is in
+     *          {@link COPASI#getMessages}
+     */
+    setScanItems(items)
+    {
+        if (typeof items !== 'string') {
+            items = JSON.stringify(items);
+        }
+        return this.Module.setScanItems(items);
+    }
+
+    /**
+     * Appends one scan item (see {@link COPASI#setScanSettings}).
+     * @param {object|string} item the item as object or JSON string
+     * @returns {boolean} true if successful; otherwise the reason is in
+     *          {@link COPASI#getMessages}
+     */
+    addScanItem(item)
+    {
+        if (typeof item !== 'string') {
+            item = JSON.stringify(item);
+        }
+        return this.Module.addScanItem(item);
+    }
+
+    /**
+     * Runs the parameter scan task and returns the recorded values.
+     *
+     * ```json
+     * {
+     *   "status": "success",
+     *   "num_variables": 2,
+     *   "recorded_steps": 3,
+     *   "titles": ["[A]_0", "[X]"],
+     *   "run_starts": [0],
+     *   "columns": [[0.5, 1, 2], [0.5, 1, 2]]
+     * }
+     * ```
+     *
+     * Without subtask output there is one row per successful subtask run (a
+     * failed run writes no row; its message is in `messages`). With subtask
+     * output, the rows the subtask writes before, during and after each run.
+     * `run_starts` lists the row where each block starts: a new block begins
+     * after each subtask run that writes output. Errors:
+     * `{ "status": "error", "messages": "..." }`.
+     * @param {string[]} [output] names to record: display names (`[S]_0`,
+     *        `Values[k]`), CNs, or the names the selection list accepts;
+     *        default: the current selection list
+     * @param {object|string} [settings] scan settings to apply first (see
+     *        {@link COPASI#setScanSettings})
+     * @returns {object} the recorded values
+     */
+    runScan(output = null, settings = null)
+    {
+        if (settings !== null && settings !== undefined) {
+            if (!this.setScanSettings(settings)) {
+                return { status: 'error', messages: this.getMessages() };
+            }
+        }
+        const outputJson = output === null || output === undefined ? '' : JSON.stringify(output);
+        return JSON.parse(this.Module.runScan(outputJson));
+    }
+
+    /**
      * Retrieves the task settings for the given task.
      *
-     * For Optimization, Metabolic Control Analysis and Linear Noise
-     * Approximation this is the same as {@link COPASI#optSettings},
-     * `getMcaSettings` and `getLNASettings`.
+     * For Optimization, Metabolic Control Analysis, Linear Noise
+     * Approximation and Scan this is the same as {@link COPASI#optSettings},
+     * `getMcaSettings`, `getLNASettings` and {@link COPASI#getScanSettings}.
      * @param {string} taskName the name of the task to get
      * @returns {object} the settings of the task as object
      */
@@ -1050,9 +1190,9 @@ class COPASI {
     /**
      * Sets the task settings for the given task.
      *
-     * Optimization, Metabolic Control Analysis and Linear Noise
-     * Approximation are set as by {@link COPASI#optSettings},
-     * `setMcaSettings` and `setLNASettings`. A method name that is not valid
+     * Optimization, Metabolic Control Analysis, Linear Noise Approximation
+     * and Scan are set as by {@link COPASI#optSettings}, `setMcaSettings`,
+     * `setLNASettings` and {@link COPASI#setScanSettings}. A method name that is not valid
      * for the task fails the call and changes nothing.
      * @param {string} taskName the name of the task to set
      * @param {object|string} settings the settings as object or json string

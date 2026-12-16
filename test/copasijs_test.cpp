@@ -1969,6 +1969,245 @@ TEST_CASE("Lyapunov exponents", "[copasijs][lyapunov]")
   REQUIRE(results["messages"] == "no results");
 }
 
+TEST_CASE("Parameter scan settings from a file", "[copasijs][scan]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/Dacheaux2017.cps"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  auto settings = ordered_json::parse(getTaskSettings("Scan"));
+  CAPTURE(settings.dump(2));
+  REQUIRE(settings == ordered_json::parse(getScanSettings()));
+  REQUIRE(settings["subtask"] == "Time-Course");
+  REQUIRE(settings["scheduled"] == true);
+  REQUIRE(settings["output_specification"] == ordered_json::array());
+  REQUIRE(settings["continue_on_error"] == false);
+
+  auto items = settings["scan_items"];
+  REQUIRE(items.size() == 3);
+  REQUIRE(items[0]["type"] == "scan");
+  REQUIRE(items[0]["num_steps"] == 8);
+  REQUIRE(items[0]["log"] == true);
+  REQUIRE(items[0]["min"] == 0.01);
+  REQUIRE(items[0]["max"] == 100.0);
+  REQUIRE(items[0]["item"] == "Values[Keq_F].InitialValue");
+  REQUIRE(items[0]["values"] == ordered_json::array());
+  REQUIRE(items[0]["use_values"] == false);
+  REQUIRE(items[1]["item"] == "Values[k_fo].InitialValue");
+  REQUIRE(items[2]["type"] == "repeat");
+  REQUIRE(items[2]["num_steps"] == 500);
+  REQUIRE(!items[2].contains("item"));
+  REQUIRE(ordered_json::parse(getScanItems()) == items);
+
+  // round trip: setting what was read changes nothing
+  REQUIRE(setTaskSettings("Scan", settings.dump()));
+  REQUIRE(ordered_json::parse(getScanSettings()) == settings);
+
+  // the display name wins over the CN read with it
+  items[0]["item"] = "Values[k_fo].InitialValue";
+  REQUIRE(setScanItems(items.dump()));
+  auto changed = ordered_json::parse(getScanItems());
+  REQUIRE(changed[0]["item"] == "Values[k_fo].InitialValue");
+  REQUIRE(changed[0]["cn"] == items[1]["cn"]);
+
+  // an entity name means its initial value; the CN alone works too
+  ordered_json byEntity = { { "item", "Values[Keq_F]" }, { "min", 1.0 }, { "max", 2.0 } };
+  ordered_json byCN = { { "type", "repeat" }, { "num_steps", 3 } };
+  ordered_json onlyCN = { { "cn", settings["scan_items"][0]["cn"] }, { "values", { 1, 2.5 } } };
+  REQUIRE(setScanItems(ordered_json::array({ byEntity, byCN }).dump()));
+  REQUIRE(addScanItem(onlyCN.dump()));
+  changed = ordered_json::parse(getScanItems());
+  CAPTURE(changed.dump(2));
+  REQUIRE(changed.size() == 3);
+  REQUIRE(changed[0]["item"] == "Values[Keq_F].InitialValue");
+  REQUIRE(changed[0]["type"] == "scan");
+  REQUIRE(changed[1]["num_steps"] == 3);
+  REQUIRE(changed[2]["values"] == ordered_json::array({ 1.0, 2.5 }));
+  REQUIRE(changed[2]["use_values"] == true);
+}
+
+TEST_CASE("Parameter scan runs", "[copasijs][scan]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  // the steady state of the brusselator is X = A (all rate constants are 1)
+  auto requireXEqualsA = [](const ordered_json& result) {
+    auto a = result["columns"][0].get<std::vector<double>>();
+    auto x = result["columns"][1].get<std::vector<double>>();
+    REQUIRE(a.size() == x.size());
+    for (size_t i = 0; i < a.size(); ++i)
+      REQUIRE_THAT(x[i], Catch::Matchers::WithinRel(a[i], 1e-6));
+  };
+  const std::string output = R"(["[A]_0", "[X]"])";
+
+  // a new subtask without output_specification gets COPASI's default: during
+  // for a time course, none otherwise
+  REQUIRE(setScanSettings(R"({"subtask": "Time-Course"})"));
+  REQUIRE(ordered_json::parse(getScanSettings())["output_specification"] == ordered_json::array({ "During" }));
+  REQUIRE(setScanSettings(R"({"output_specification": ["After"]})"));
+  REQUIRE(setScanSettings(R"({"subtask": "Time-Course"})"));
+  REQUIRE(ordered_json::parse(getScanSettings())["output_specification"] == ordered_json::array({ "After" }));
+
+  ordered_json settings = {
+    { "subtask", "Steady-State" },
+    { "update_model", false },
+    { "continue_on_error", false },
+    { "scan_items", { { { "item", "[A]_0" }, { "values", { 0.5, 1, 2 } } } } },
+  };
+  REQUIRE(setScanSettings(settings.dump()));
+  auto read = ordered_json::parse(getScanSettings());
+  CAPTURE(read.dump(2));
+  REQUIRE(read["subtask"] == "Steady-State");
+  REQUIRE(read["output_specification"] == ordered_json::array());
+  REQUIRE(read["scan_items"][0]["item"] == "[A]_0");
+  REQUIRE(read["scan_items"][0]["use_values"] == true);
+  REQUIRE(read["scan_items"][0]["values"] == ordered_json::array({ 0.5, 1.0, 2.0 }));
+
+  // explicit values: one row per subtask run
+  auto result = ordered_json::parse(runScan(output));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["status"] == "success");
+  REQUIRE(result["titles"] == ordered_json::array({ "[A]_0", "[X]" }));
+  REQUIRE(result["recorded_steps"] == 3);
+  REQUIRE(result["run_starts"] == ordered_json::array({ 0 }));
+  REQUIRE_THAT(result["columns"][0].get<std::vector<double>>(), Catch::Matchers::Approx(std::vector<double>{ 0.5, 1, 2 }));
+  requireXEqualsA(result);
+
+  // items given only by display name (no CN) resolve; output may be CNs
+  auto aCN = read["scan_items"][0]["cn"].get<std::string>();
+  result = ordered_json::parse(runScan(ordered_json::array({ aCN, "[X]" }).dump()));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["status"] == "success");
+  REQUIRE(result["titles"][0] == aCN);
+  REQUIRE_THAT(result["columns"][0].get<std::vector<double>>(), Catch::Matchers::Approx(std::vector<double>{ 0.5, 1, 2 }));
+  requireXEqualsA(result);
+
+  // a logarithmic interval scan: num_steps intervals, num_steps + 1 values
+  REQUIRE(setScanItems(R"([{"type": "scan", "item": "[A]_0", "num_steps": 2, "min": 0.5, "max": 2, "log": true}])"));
+  result = ordered_json::parse(runScan(output));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["status"] == "success");
+  REQUIRE_THAT(result["columns"][0].get<std::vector<double>>(), Catch::Matchers::Approx(std::vector<double>{ 0.5, 1, 2 }));
+  requireXEqualsA(result);
+
+  // a subtask run that fails (no steady state for A = 0.1) writes no row;
+  // the scan goes on and reports it
+  REQUIRE(setScanItems(R"([{"item": "[A]_0", "values": [0.1, 1]}])"));
+  result = ordered_json::parse(runScan(output));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["status"] == "success");
+  REQUIRE(result["recorded_steps"] == 1);
+  REQUIRE(result["messages"].get<std::string>().find("steady") != std::string::npos);
+  getMessages(0, "");
+
+  // nested items: for each repeat all values; random values within bounds
+  REQUIRE(setScanItems(R"([{"type": "repeat", "num_steps": 3},
+                           {"type": "scan", "item": "[A]_0", "values": [1, 2]}])"));
+  result = ordered_json::parse(runScan(output));
+  REQUIRE(result["recorded_steps"] == 6);
+  REQUIRE_THAT(result["columns"][0].get<std::vector<double>>(), Catch::Matchers::Approx(std::vector<double>{ 1, 2, 1, 2, 1, 2 }));
+
+  REQUIRE(setScanItems(R"([{"type": "repeat", "num_steps": 20},
+                           {"type": "random", "item": "[A]_0", "min": 1, "max": 2, "distribution": "uniform"}])"));
+  read = ordered_json::parse(getScanItems());
+  REQUIRE(read[1]["distribution"] == "uniform");
+  result = ordered_json::parse(runScan(output));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["recorded_steps"] == 20);
+  for (double a : result["columns"][0].get<std::vector<double>>())
+  {
+    REQUIRE(a >= 1.0);
+    REQUIRE(a <= 2.0);
+  }
+  requireXEqualsA(result);
+
+  // subtask output after each steady state: one row per run, each its own block
+  REQUIRE(setScanSettings(R"({"output_specification": ["After"],
+                              "scan_items": [{"item": "[A]_0", "values": [1, 2]}]})"));
+  REQUIRE(ordered_json::parse(getScanSettings())["output_specification"] == ordered_json::array({ "After" }));
+  result = ordered_json::parse(runScan(output));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["recorded_steps"] == 2);
+  REQUIRE(result["run_starts"] == ordered_json::array({ 0, 1 }));
+  requireXEqualsA(result);
+
+  // time course during each run: blocks of time points, each from time 0
+  ordered_json timeCourse;
+  timeCourse["problem"]["StepNumber"] = 10;
+  timeCourse["problem"]["Duration"] = 1.0;
+  timeCourse["problem"]["OutputStartTime"] = 0.0;
+  REQUIRE(setTaskSettings("Time-Course", timeCourse.dump()));
+  REQUIRE(setScanSettings(R"({"subtask": "Time-Course"})"));
+  REQUIRE(ordered_json::parse(getScanSettings())["output_specification"] == ordered_json::array({ "During" }));
+  result = ordered_json::parse(runScan(R"(["Time", "[X]"])"));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["status"] == "success");
+  auto starts = result["run_starts"].get<std::vector<size_t>>();
+  REQUIRE(starts.size() == 2);
+  REQUIRE(result["recorded_steps"] == 2 * starts[1]);
+  auto time = result["columns"][0].get<std::vector<double>>();
+  REQUIRE(time[0] == 0.0);
+  REQUIRE(time[starts[1]] == 0.0);
+  REQUIRE_THAT(time[starts[1] - 1], Catch::Matchers::WithinRel(1.0, 1e-9));
+
+  // default output: the selection list
+  result = ordered_json::parse(runScan(""));
+  REQUIRE(result["status"] == "success");
+  REQUIRE(result["titles"] == ordered_json(getSelectionList()));
+
+  // parameter sets
+  REQUIRE(setScanSettings(R"({"subtask": "Steady-State",
+                              "scan_items": [{"parameter_sets": ["_initial_state"]}]})"));
+  REQUIRE(ordered_json::parse(getScanSettings())["output_specification"] == ordered_json::array());
+  read = ordered_json::parse(getScanItems());
+  CAPTURE(read.dump(2));
+  REQUIRE(read[0]["type"] == "parameter_set");
+  REQUIRE(read[0]["num_steps"] == 1);
+  REQUIRE(read[0]["parameter_sets"] == ordered_json::array({ "_initial_state" }));
+  result = ordered_json::parse(runScan(output));
+  REQUIRE(result["recorded_steps"] == 1);
+  requireXEqualsA(result);
+
+  // invalid settings fail and change nothing
+  auto before = getScanSettings();
+  CCopasiMessage::clearDeque();
+  REQUIRE_FALSE(setScanSettings(R"({"subtask": "No Such Task"})"));
+  REQUIRE(getMessages(0, "").find("not a valid subtask") != std::string::npos);
+  REQUIRE_FALSE(setScanSettings(R"({"subtask": "Scan"})"));
+  REQUIRE_FALSE(setScanSettings(R"({"subtask": "Elementary Flux Modes"})"));
+  REQUIRE_FALSE(setScanSettings(R"({"scan_items": [{"item": "[NoSuchSpecies]_0"}]})"));
+  REQUIRE_FALSE(setScanSettings(R"({"scan_items": [{"type": "bogus"}]})"));
+  REQUIRE_FALSE(setScanSettings(R"({"scan_items": [{"type": "random", "item": "[A]_0", "distribution": "cauchy"}]})"));
+  REQUIRE_FALSE(setScanSettings(R"({"scan_items": [{"parameter_sets": ["no such set"]}]})"));
+  REQUIRE_FALSE(setScanSettings(R"({"output_specification": ["sometimes"]})"));
+  REQUIRE_FALSE(addScanItem(R"({"item": "[A]_0", "values": "1 two"})"));
+  REQUIRE(getScanSettings() == before);
+  getMessages(0, "");
+
+  // unknown output names
+  result = ordered_json::parse(runScan(R"(["[A]_0", "nothing"])"));
+  REQUIRE(result["status"] == "error");
+  REQUIRE(result["messages"].get<std::string>().find("nothing") != std::string::npos);
+
+  // a failed run (log scan over 0) reports the error; the next run works
+  REQUIRE(setScanItems(R"([{"item": "[A]_0", "num_steps": 2, "min": 0, "max": 1, "log": true}])"));
+  result = ordered_json::parse(runScan(output));
+  CAPTURE(result.dump(2));
+  REQUIRE(result["status"] == "error");
+  REQUIRE(!result["messages"].get<std::string>().empty());
+  getMessages(0, "");
+  REQUIRE(setScanItems(R"([{"item": "[A]_0", "values": [3]}])"));
+  result = ordered_json::parse(runScan(output));
+  REQUIRE(result["status"] == "success");
+  requireXEqualsA(result);
+}
+
 
 TEST_CASE("Review findings", "[copasijs][review]")
 {
@@ -3001,4 +3240,3 @@ int main(int argc, char *argv[])
 
   return result;
 }
-

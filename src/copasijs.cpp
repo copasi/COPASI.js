@@ -68,6 +68,8 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <copasi/steadystate/CEigen.h>
 #include <copasi/lyap/CLyapTask.h>
 #include <copasi/lyap/CLyapProblem.h>
+#include <copasi/scan/CScanTask.h>
+#include <copasi/scan/CScanProblem.h>
 #include <copasi/model/CMoiety.h>
 #include <copasi/model/CMetabNameInterface.h>
 #include <copasi/utilities/CUnit.h>
@@ -3897,6 +3899,8 @@ bool setTaskSettings(const std::string& taskName, const std::string& settingsJso
     return setMcaSettings(settingsJson);
   case CTaskEnum::Task::lna:
     return setLNASettings(settingsJson);
+  case CTaskEnum::Task::scan:
+    return setScanSettings(settingsJson);
   default:
     break;
   }
@@ -4825,6 +4829,844 @@ std::string getMoieties()
   }
 
   return result.dump(mIndent);
+}
+
+// ---------------------------------------------------------------------------
+// Parameter scan task
+//
+// The settings JSON uses the keys of COPASI's Python package basico, so that
+// scripts translate directly. Items are nested: the first item is the outer
+// loop, and the subtask runs at every point of the innermost one.
+
+static const std::vector<std::pair<CScanProblem::Type, std::string>> kScanTypeNames = {
+  { CScanProblem::SCAN_LINEAR, "scan" },
+  { CScanProblem::SCAN_REPEAT, "repeat" },
+  { CScanProblem::SCAN_RANDOM, "random" },
+  { CScanProblem::SCAN_PARAMETER_SET, "parameter_set" },
+};
+
+// index = COPASI's "Distribution type"
+static const std::vector<std::string> kScanDistributionNames = { "uniform", "normal", "poisson", "gamma" };
+
+static bool scanTypeFromName(const std::string& name, CScanProblem::Type& type)
+{
+  for (const auto& entry : kScanTypeNames)
+    if (entry.second == name)
+    {
+      type = entry.first;
+      return true;
+    }
+  return false;
+}
+
+// The values of a "scan" item as COPASI stores them: numbers separated by
+// any of ",; |" or white space.
+static bool parseScanValues(const std::string& text, std::vector<double>& values)
+{
+  values.clear();
+  size_t pos = 0;
+  while (pos < text.size())
+  {
+    size_t end = text.find_first_of(",; |\n\t\r", pos);
+    if (end == std::string::npos)
+      end = text.size();
+    if (end > pos)
+    {
+      std::string token = text.substr(pos, end - pos);
+      char* parsedEnd = nullptr;
+      double value = std::strtod(token.c_str(), &parsedEnd);
+      if (parsedEnd == nullptr || parsedEnd == token.c_str() || *parsedEnd != '\0')
+        return false;
+      values.push_back(value);
+    }
+    pos = end + 1;
+  }
+  return true;
+}
+
+static std::string formatScanValues(const std::vector<double>& values)
+{
+  std::ostringstream str;
+  str.precision(std::numeric_limits<double>::max_digits10);
+  for (size_t i = 0; i < values.size(); ++i)
+    str << (i > 0 ? " " : "") << values[i];
+  return str.str();
+}
+
+static ordered_json scanItemToJson(const CCopasiParameterGroup& item)
+{
+  ordered_json entry;
+
+  auto uintValue = [&item](const char* name, unsigned C_INT32 fallback) {
+    const auto* p = item.getParameter(name);
+    return p != nullptr && p->getType() == CCopasiParameter::Type::UINT ? p->getValue<unsigned C_INT32>() : fallback;
+  };
+  auto has = [&item](const char* name, CCopasiParameter::Type type) {
+    const auto* p = item.getParameter(name);
+    return p != nullptr && p->getType() == type;
+  };
+
+  auto type = static_cast<CScanProblem::Type>(uintValue("Type", CScanProblem::SCAN_LINEAR));
+  std::string typeName;
+  for (const auto& e : kScanTypeNames)
+    if (e.first == type)
+      typeName = e.second;
+  if (typeName.empty())
+    return entry; // break items: only meaningful for COPASI's reports and plots
+
+  entry["type"] = typeName;
+  entry["num_steps"] = uintValue("Number of steps", 0);
+
+  if (type == CScanProblem::SCAN_LINEAR || type == CScanProblem::SCAN_RANDOM)
+  {
+    if (has("log", CCopasiParameter::Type::BOOL))
+      entry["log"] = item.getValue<bool>("log");
+    if (has("Minimum", CCopasiParameter::Type::DOUBLE))
+      entry["min"] = item.getValue<C_FLOAT64>("Minimum");
+    if (has("Maximum", CCopasiParameter::Type::DOUBLE))
+      entry["max"] = item.getValue<C_FLOAT64>("Maximum");
+  }
+
+  if (type == CScanProblem::SCAN_RANDOM)
+  {
+    auto index = uintValue("Distribution type", 0);
+    entry["distribution"] = index < kScanDistributionNames.size() ? kScanDistributionNames[index] : kScanDistributionNames[0];
+  }
+  else if (type == CScanProblem::SCAN_LINEAR)
+  {
+    std::vector<double> values;
+    if (has("Values", CCopasiParameter::Type::STRING))
+      parseScanValues(item.getValue<std::string>("Values"), values);
+    entry["values"] = values;
+    entry["use_values"] = has("Use Values", CCopasiParameter::Type::BOOL) && item.getValue<bool>("Use Values");
+  }
+  else if (type == CScanProblem::SCAN_PARAMETER_SET)
+  {
+    ordered_json names = ordered_json::array();
+    const auto* group = dynamic_cast<const CCopasiParameterGroup*>(item.getParameter("ParameterSet CNs"));
+    for (size_t i = 0; group != nullptr && i < group->size(); ++i)
+    {
+      const auto* p = group->getParameter(i);
+      if (p == nullptr || p->getType() != CCopasiParameter::Type::CN)
+        continue;
+      const auto* set = dynamic_cast<const CModelParameterSet*>(pDataModel->getObject(CCommonName(p->getValue<CRegisteredCommonName>())));
+      if (set != nullptr)
+        names.push_back(set->getObjectName());
+    }
+    entry["parameter_sets"] = names;
+  }
+
+  if (type != CScanProblem::SCAN_PARAMETER_SET && has("Object", CCopasiParameter::Type::CN))
+  {
+    std::string cn = item.getValue<CRegisteredCommonName>("Object");
+    if (!cn.empty())
+    {
+      const auto* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(cn)));
+      if (obj != nullptr)
+        entry["item"] = obj->getObjectDisplayName();
+      entry["cn"] = cn;
+    }
+  }
+
+  return entry;
+}
+
+static CScanProblem* getScanProblem(CScanTask** ppTask = nullptr)
+{
+  auto* task = getTaskPtr<CScanTask>("Scan");
+  if (ppTask != nullptr)
+    *ppTask = task;
+  return task != nullptr ? dynamic_cast<CScanProblem*>(task->getProblem()) : nullptr;
+}
+
+static ordered_json scanItemsToJson(const CScanProblem& problem)
+{
+  ordered_json items = ordered_json::array();
+  for (size_t i = 0; i < problem.getNumberOfScanItems(); ++i)
+  {
+    const auto* item = problem.getScanItem(i);
+    if (item == nullptr)
+      continue;
+    auto entry = scanItemToJson(*item);
+    if (!entry.empty())
+      items.push_back(entry);
+  }
+  return items;
+}
+
+std::string getScanItems()
+{
+  auto* problem = getScanProblem();
+  if (problem == nullptr)
+    return "[]";
+  return scanItemsToJson(*problem).dump(mIndent);
+}
+
+std::string getScanSettings()
+{
+  CScanTask* task = nullptr;
+  auto* problem = getScanProblem(&task);
+  if (problem == nullptr)
+    return "{}";
+
+  ordered_json settings;
+  settings["update_model"] = task->isUpdateModel();
+  settings["scheduled"] = task->isScheduled();
+  settings["subtask"] = CTaskEnum::TaskName[problem->getSubtask()];
+  settings["output_during_subtask"] = problem->getOutputInSubtask();
+
+  auto flags = problem->getOutputSpecification();
+  ordered_json spec = ordered_json::array();
+  if (flags.isSet(CScanProblem::OutputType::subTaskBefore))
+    spec.push_back("Before");
+  if (flags.isSet(CScanProblem::OutputType::subTaskDuring))
+    spec.push_back("During");
+  if (flags.isSet(CScanProblem::OutputType::subTaskAfter))
+    spec.push_back("After");
+  settings["output_specification"] = spec;
+
+  settings["continue_from_current_state"] = problem->getContinueFromCurrentState();
+  settings["continue_on_error"] = problem->getContinueOnError();
+  settings["scan_items"] = scanItemsToJson(*problem);
+  return settings.dump(mIndent);
+}
+
+// A scan item checked against the model, ready to be added.
+struct PreparedScanItem
+{
+  CScanProblem::Type type = CScanProblem::SCAN_LINEAR;
+  unsigned C_INT32 steps = 0;
+  const CDataObject* object = nullptr;
+  ordered_json json;
+  std::optional<std::string> values;
+  std::vector<std::string> parameterSetCNs;
+};
+
+// The object a scan item changes: the display name in "item" (or "name")
+// first, so that an edited name wins over a CN read with it, then the CN in
+// "cn" (or "object_cn"). A model entity (e.g. "Values[k]") means its initial
+// value.
+static const CDataObject* scanItemObject(const ordered_json& item, std::string& error)
+{
+  for (const char* key : { "item", "name" })
+  {
+    if (!item.contains(key))
+      continue;
+    if (!item[key].is_string())
+    {
+      error = std::string(key) + " must be a string";
+      return nullptr;
+    }
+    const auto* obj = pDataModel->findObjectByDisplayName(item[key].get<std::string>());
+    if (obj == nullptr)
+      continue;
+    if (const auto* entity = dynamic_cast<const CModelEntity*>(obj))
+      return entity->getInitialValueReference();
+    if (obj->getObjectType() != "Reference")
+      obj = obj->getValueObject();
+    if (obj != nullptr)
+      return obj;
+  }
+
+  for (const char* key : { "cn", "object_cn" })
+  {
+    if (!item.contains(key) || !item[key].is_string())
+      continue;
+    const auto* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(item[key].get<std::string>())));
+    if (obj != nullptr && obj->getObjectName().find("[not found]") == std::string::npos)
+      return obj;
+  }
+
+  error = "cannot resolve the object of scan item " + item.dump();
+  return nullptr;
+}
+
+static bool prepareScanItem(const ordered_json& item, PreparedScanItem& prepared, std::string& error)
+{
+  if (!item.is_object())
+  {
+    error = "a scan item must be a JSON object";
+    return false;
+  }
+  prepared.json = item;
+
+  std::string typeName = item.contains("parameter_sets") ? "parameter_set" : "scan";
+  if (item.contains("type"))
+  {
+    if (!item["type"].is_string())
+    {
+      error = "type must be a string";
+      return false;
+    }
+    typeName = item["type"].get<std::string>();
+  }
+  if (!scanTypeFromName(typeName, prepared.type))
+  {
+    error = "unknown scan item type '" + typeName + "' (scan, repeat, random or parameter_set)";
+    return false;
+  }
+
+  if (item.contains("num_steps"))
+  {
+    const auto& steps = item["num_steps"];
+    if (!steps.is_number_integer() || steps.get<long long>() < 0)
+    {
+      error = "num_steps must be a non-negative integer";
+      return false;
+    }
+    prepared.steps = static_cast<unsigned C_INT32>(steps.get<long long>());
+  }
+
+  for (const char* key : { "min", "max" })
+    if (item.contains(key) && !item[key].is_number())
+    {
+      error = std::string(key) + " must be a number";
+      return false;
+    }
+  for (const char* key : { "log", "use_values" })
+    if (item.contains(key) && !item[key].is_boolean())
+    {
+      error = std::string(key) + " must be true or false";
+      return false;
+    }
+
+  if (item.contains("distribution"))
+  {
+    if (!item["distribution"].is_string()
+        || std::find(kScanDistributionNames.begin(), kScanDistributionNames.end(), item["distribution"].get<std::string>()) == kScanDistributionNames.end())
+    {
+      error = "distribution must be one of uniform, normal, poisson or gamma";
+      return false;
+    }
+  }
+
+  if (item.contains("values") && !item["values"].is_null())
+  {
+    std::vector<double> values;
+    const auto& v = item["values"];
+    if (v.is_string())
+    {
+      if (!parseScanValues(v.get<std::string>(), values))
+      {
+        error = "values must be numbers: " + v.get<std::string>();
+        return false;
+      }
+    }
+    else if (v.is_array())
+    {
+      for (const auto& number : v)
+      {
+        if (!number.is_number())
+        {
+          error = "values must be numbers";
+          return false;
+        }
+        values.push_back(number.get<double>());
+      }
+    }
+    else
+    {
+      error = "values must be an array of numbers or a string";
+      return false;
+    }
+    // an empty list (as the getter writes when none are stored) changes
+    // nothing
+    if (!values.empty())
+      prepared.values = formatScanValues(values);
+  }
+
+  if (prepared.type == CScanProblem::SCAN_LINEAR || prepared.type == CScanProblem::SCAN_RANDOM)
+  {
+    prepared.object = scanItemObject(item, error);
+    if (prepared.object == nullptr)
+      return false;
+  }
+
+  if (prepared.type == CScanProblem::SCAN_PARAMETER_SET)
+  {
+    if (!item.contains("parameter_sets") || !item["parameter_sets"].is_array())
+    {
+      error = "a parameter_set item needs parameter_sets, an array of parameter set names";
+      return false;
+    }
+    for (const auto& name : item["parameter_sets"])
+    {
+      auto* set = name.is_string() ? getNamedParameterSet(pDataModel->getModel(), name.get<std::string>()) : nullptr;
+      if (set == nullptr)
+      {
+        error = "no parameter set " + name.dump();
+        return false;
+      }
+      prepared.parameterSetCNs.push_back(static_cast<const CDataObject*>(set)->getCN());
+    }
+    prepared.steps = static_cast<unsigned C_INT32>(prepared.parameterSetCNs.size());
+  }
+
+  return true;
+}
+
+static bool prepareScanItems(const ordered_json& items, std::vector<PreparedScanItem>& prepared, std::string& error)
+{
+  if (!items.is_array())
+  {
+    error = "scan_items must be an array";
+    return false;
+  }
+  for (const auto& item : items)
+  {
+    PreparedScanItem p;
+    if (!prepareScanItem(item, p, error))
+      return false;
+    prepared.push_back(std::move(p));
+  }
+  return true;
+}
+
+static void addPreparedScanItem(CScanProblem* problem, const PreparedScanItem& prepared)
+{
+  auto* group = problem->addScanItem(prepared.type, prepared.steps, prepared.object);
+  const auto& item = prepared.json;
+
+  auto exists = [group](const char* name) { return group->getParameter(name) != nullptr; };
+
+  if (item.contains("min") && exists("Minimum"))
+    group->setValue("Minimum", item["min"].get<C_FLOAT64>());
+  if (item.contains("max") && exists("Maximum"))
+    group->setValue("Maximum", item["max"].get<C_FLOAT64>());
+  if (item.contains("log") && exists("log"))
+    group->setValue("log", item["log"].get<bool>());
+
+  if (prepared.values && exists("Values"))
+  {
+    group->setValue("Values", *prepared.values);
+    group->setValue("Use Values", true);
+  }
+  if (item.contains("use_values") && exists("Use Values"))
+    group->setValue("Use Values", item["use_values"].get<bool>());
+
+  if (item.contains("distribution") && exists("Distribution type"))
+  {
+    auto it = std::find(kScanDistributionNames.begin(), kScanDistributionNames.end(), item["distribution"].get<std::string>());
+    group->setValue("Distribution type", static_cast<unsigned C_INT32>(it - kScanDistributionNames.begin()));
+  }
+
+  if (prepared.type == CScanProblem::SCAN_PARAMETER_SET)
+  {
+    group->assertGroup("ParameterSet CNs");
+    auto* sets = group->getGroup("ParameterSet CNs");
+    sets->clear();
+    for (size_t i = 0; i < prepared.parameterSetCNs.size(); ++i)
+      sets->addParameter(std::to_string(i), CCopasiParameter::Type::CN, CRegisteredCommonName(prepared.parameterSetCNs[i]));
+  }
+}
+
+// Converts output_specification (an array, or a string with '|' between
+// entries) to COPASI's "Subtask Output" text. Entries are matched as basico
+// does: any entry containing before, during or after (any case).
+static bool scanOutputSpecification(const ordered_json& value, std::string& flags, std::string& error)
+{
+  std::vector<std::string> entries;
+  if (value.is_string())
+  {
+    std::string text = value.get<std::string>();
+    size_t pos = 0;
+    while (pos <= text.size())
+    {
+      size_t end = text.find('|', pos);
+      if (end == std::string::npos)
+        end = text.size();
+      if (end > pos)
+        entries.push_back(text.substr(pos, end - pos));
+      pos = end + 1;
+    }
+  }
+  else if (value.is_array())
+  {
+    for (const auto& entry : value)
+    {
+      if (!entry.is_string())
+      {
+        error = "output_specification entries must be strings";
+        return false;
+      }
+      entries.push_back(entry.get<std::string>());
+    }
+  }
+  else
+  {
+    error = "output_specification must be an array of Before, During, After";
+    return false;
+  }
+
+  bool before = false, during = false, after = false;
+  for (auto entry : entries)
+  {
+    std::transform(entry.begin(), entry.end(), entry.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    bool known = false;
+    if (entry.find("before") != std::string::npos)
+      before = known = true;
+    if (entry.find("during") != std::string::npos)
+      during = known = true;
+    if (entry.find("after") != std::string::npos)
+      after = known = true;
+    if (!known && entry != "none")
+    {
+      error = "unknown output_specification entry '" + entry + "' (Before, During or After)";
+      return false;
+    }
+  }
+
+  flags.clear();
+  auto add = [&flags](const char* flag) { flags += (flags.empty() ? "" : "|") + std::string(flag); };
+  if (before)
+    add("subTaskBefore");
+  if (during)
+    add("subTaskDuring");
+  if (after)
+    add("subTaskAfter");
+  return true;
+}
+
+// Shared by setScanSettings (settings object), setScanItems (array of items,
+// replacing) and addScanItem (one item, appended). Checks everything before
+// changing anything.
+static bool applyScanSettings(const std::string& function, const std::string& jsonString, bool itemsOnly, bool append)
+{
+  ensureModel();
+  CScanTask* task = nullptr;
+  auto* problem = getScanProblem(&task);
+  if (problem == nullptr)
+    return settingsError(function, "no Scan task");
+
+  ordered_json settings;
+  try
+  {
+    settings = ordered_json::parse(jsonString);
+  }
+  catch (const std::exception& e)
+  {
+    return settingsError(function, std::string("invalid JSON: ") + e.what());
+  }
+
+  if (itemsOnly)
+  {
+    ordered_json wrapped;
+    wrapped["scan_items"] = append ? ordered_json::array({ settings }) : settings;
+    settings = wrapped;
+  }
+
+  if (!settings.is_object())
+    return settingsError(function, "settings must be a JSON object");
+
+  for (const char* key : { "update_model", "scheduled", "output_during_subtask", "continue_from_current_state", "continue_on_error" })
+    if (settings.contains(key) && !settings[key].is_boolean())
+      return settingsError(function, std::string(key) + " must be true or false");
+
+  CTaskEnum::Task subtask = CTaskEnum::Task::UnsetTask;
+  if (settings.contains("subtask"))
+  {
+    if (!settings["subtask"].is_string())
+      return settingsError(function, "subtask must be a string");
+    auto name = settings["subtask"].get<std::string>();
+    subtask = CTaskEnum::TaskName.toEnum(name, CTaskEnum::Task::UnsetTask);
+    // the subtasks COPASI's scan can run
+    static const std::set<CTaskEnum::Task> allowed = {
+      CTaskEnum::Task::steadyState, CTaskEnum::Task::timeCourse, CTaskEnum::Task::mca,
+      CTaskEnum::Task::lyap, CTaskEnum::Task::optimization, CTaskEnum::Task::parameterFitting,
+      CTaskEnum::Task::sens, CTaskEnum::Task::lna, CTaskEnum::Task::tssAnalysis,
+      CTaskEnum::Task::crosssection, CTaskEnum::Task::timeSens };
+    bool found = false;
+    for (const auto& other : *pDataModel->getTaskList())
+      found = found || other.getType() == subtask;
+    if (allowed.count(subtask) == 0 || !found)
+      return settingsError(function, "'" + name + "' is not a valid subtask");
+  }
+
+  // output_specification wins over COPASI's older flag
+  std::optional<std::string> outputFlags;
+  if (settings.contains("output_specification"))
+  {
+    std::string flags, error;
+    if (!scanOutputSpecification(settings["output_specification"], flags, error))
+      return settingsError(function, error);
+    outputFlags = flags;
+  }
+  else if (settings.contains("output_during_subtask"))
+    outputFlags = settings["output_during_subtask"].get<bool>() ? "subTaskDuring" : "";
+  else if (subtask != CTaskEnum::Task::UnsetTask && subtask != problem->getSubtask())
+  {
+    // a new subtask gets COPASI's default: output during the subtask only for
+    // the tasks that write output during their run, otherwise one row per run
+    bool writesDuring = subtask == CTaskEnum::Task::timeCourse || subtask == CTaskEnum::Task::crosssection;
+    outputFlags = writesDuring ? "subTaskDuring" : "";
+  }
+
+  std::vector<PreparedScanItem> items;
+  bool hasItems = settings.contains("scan_items");
+  if (hasItems)
+  {
+    std::string error;
+    if (!prepareScanItems(settings["scan_items"], items, error))
+      return settingsError(function, error);
+  }
+
+  if (settings.contains("update_model"))
+    task->setUpdateModel(settings["update_model"].get<bool>());
+  if (settings.contains("scheduled"))
+    task->setScheduled(settings["scheduled"].get<bool>());
+  if (subtask != CTaskEnum::Task::UnsetTask)
+    problem->setSubtask(subtask);
+  if (outputFlags)
+    problem->setOutputSpecification(*outputFlags);
+  if (settings.contains("continue_from_current_state"))
+    problem->setContinueFromCurrentState(settings["continue_from_current_state"].get<bool>());
+  if (settings.contains("continue_on_error"))
+    problem->setContinueOnError(settings["continue_on_error"].get<bool>());
+
+  if (hasItems)
+  {
+    if (!append)
+      problem->clearScanItems();
+    for (const auto& item : items)
+      addPreparedScanItem(problem, item);
+  }
+
+  return true;
+}
+
+bool setScanSettings(const std::string& json)
+{
+  return applyScanSettings("setScanSettings", json, false, false);
+}
+
+bool setScanItems(const std::string& json)
+{
+  return applyScanSettings("setScanItems", json, true, false);
+}
+
+bool addScanItem(const std::string& json)
+{
+  return applyScanSettings("addScanItem", json, true, true);
+}
+
+// The CN to record for an output name, resolved as setSelectionList does:
+// "Time", model element names and ids, CNs, display names, and the
+// elasticity / control coefficient notation. Empty if nothing matches.
+static std::string outputNameToCN(const std::string& item)
+{
+  auto* pModel = pDataModel->getModel();
+  if (item == "Time" || item == "time")
+    return pModel->getValueReference()->getCN();
+
+  auto elementCN = [](CModelElement* el) -> std::string
+    {
+      if (el == nullptr)
+        return {};
+      const auto* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(el->cn));
+      if (obj == nullptr)
+        return {};
+      if (obj->getObjectType() != "Reference")
+        obj = obj->getValueObject();
+      return obj != nullptr ? std::string(obj->getCN()) : std::string();
+    };
+
+  for (auto* el : { findElement(mFloatingSpecies, &mFloatingSpeciesIdMap, item),
+                    findElement(mBoundarySpecies, &mBoundarySpeciesIdMap, item),
+                    findElement(mCompartments, &mCompartmentsIdMap, item),
+                    findElement(mReactions, &mReactionsIdMap, item),
+                    findElement(mLocalParameters, nullptr, item),
+                    findElement(mGlobalParameters, &mGlobalParametersIdMap, item) })
+  {
+    auto cn = elementCN(el);
+    if (!cn.empty())
+      return cn;
+  }
+
+  if (item.find("CN=") == 0)
+  {
+    const auto* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(item)));
+    if (obj != nullptr && obj->getObjectName().find("[not found]") == std::string::npos)
+      return obj->getCN();
+  }
+
+  const auto* obj = pDataModel->findObjectByDisplayName(item);
+  if (obj != nullptr)
+  {
+    if (obj->getObjectType() == "Reference")
+      return obj->getCN();
+    if (const auto* pMetab = dynamic_cast<const CMetab*>(obj))
+      return pMetab->getConcentrationReference()->getCN();
+    if (const auto* pEntity = dynamic_cast<const CModelEntity*>(obj))
+      return pEntity->getValueReference()->getCN();
+  }
+
+  if (const auto* ccObj = resolveMcaObject(item))
+    return ccObj->getCN();
+
+  return {};
+}
+
+// Records the scan's output as rows: every BEFORE, DURING and AFTER event
+// becomes a row, in the order the tasks write them (COPASI's data handler
+// keeps BEFORE and AFTER values in flat lists, which loses the rows), and
+// every separator is remembered as the row index where a new block starts.
+class ScanRecorder : public CDataHandler
+{
+public:
+  std::vector<COutputInterface::Activity> activities;
+  std::vector<size_t> separators;
+
+  void output(const Activity& activity) override
+  {
+    if (activity != COutputInterface::BEFORE && activity != COutputInterface::DURING && activity != COutputInterface::AFTER)
+      return;
+    CDataHandler::output(COutputInterface::DURING);
+    activities.push_back(activity);
+  }
+
+  void separate(const Activity&) override
+  {
+    separators.push_back(getDuringData().size());
+  }
+
+  void finish() override
+  {
+  }
+};
+
+std::string runScan(const std::string& outputJson)
+{
+  try
+  {
+    ensureModel();
+    auto* task = getTaskPtr<CScanTask>("Scan");
+    if (task == nullptr || pDataModel->getModel() == nullptr)
+      return jsonError("no Scan task");
+
+    std::vector<std::string> names;
+    if (!outputJson.empty())
+    {
+      ordered_json output;
+      try
+      {
+        output = ordered_json::parse(outputJson);
+      }
+      catch (const std::exception& e)
+      {
+        return jsonError(std::string("invalid JSON: ") + e.what());
+      }
+      if (!output.is_null() && !output.is_array())
+        return jsonError("output must be an array of names");
+      if (output.is_array())
+        for (const auto& name : output)
+        {
+          if (!name.is_string())
+            return jsonError("output must be an array of names");
+          names.push_back(name.get<std::string>());
+        }
+    }
+    if (names.empty())
+      names = mSelectionList;
+    if (names.empty())
+      return jsonError("nothing to record: give output names or set a selection list");
+
+    std::vector<std::string> cns;
+    std::string unresolved;
+    for (const auto& name : names)
+    {
+      auto cn = outputNameToCN(name);
+      if (cn.empty())
+        unresolved += (unresolved.empty() ? "" : ", ") + name;
+      cns.push_back(cn);
+    }
+    if (!unresolved.empty())
+      return jsonError("cannot resolve output: " + unresolved);
+
+    CCopasiMessage::clearDeque();
+
+    ScanRecorder recorder;
+    for (const auto& cn : cns)
+      recorder.addDuringName(CRegisteredCommonName(cn));
+
+    bool success = false;
+    {
+      DataHandlerInterfaceGuard guard(pDataModel, &recorder);
+      try
+      {
+        success = task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr)
+          && task->process(true);
+      }
+      catch (...)
+      {
+        success = false;
+      }
+
+      try
+      {
+        task->restore(success);
+      }
+      catch (...)
+      {
+      }
+    }
+
+    if (!success)
+    {
+      auto messages = keptMessages();
+      return jsonError(messages.empty() ? "The scan failed." : messages);
+    }
+
+    // the scan's own BEFORE (first row) and AFTER (last row) are not results
+    const auto& data = recorder.getDuringData();
+    bool aligned = recorder.activities.size() == data.size();
+    size_t first = 0;
+    size_t last = data.size();
+    if (aligned && last > first && recorder.activities.front() == COutputInterface::BEFORE)
+      ++first;
+    if (aligned && last > first && recorder.activities.back() == COutputInterface::AFTER)
+      --last;
+
+    std::vector<std::vector<double>> columns(cns.size());
+    for (auto& column : columns)
+      column.reserve(last - first);
+    for (size_t row = first; row < last; ++row)
+      for (size_t i = 0; i < cns.size(); ++i)
+        columns[i].push_back(i < data[row].size() ? data[row][i] : std::numeric_limits<double>::quiet_NaN());
+
+    std::vector<size_t> runStarts;
+    if (last > first)
+    {
+      runStarts.push_back(0);
+      for (auto separator : recorder.separators)
+      {
+        if (separator <= first)
+          continue;
+        size_t start = separator - first;
+        if (start < last - first && start != runStarts.back())
+          runStarts.push_back(start);
+      }
+    }
+
+    ordered_json result;
+    result["status"] = "success";
+    result["num_variables"] = names.size();
+    result["recorded_steps"] = last - first;
+    result["titles"] = names;
+    result["run_starts"] = runStarts;
+    result["columns"] = columns;
+
+    // e.g. "3 subtask executions failed." with continue_on_error
+    auto messages = keptMessages();
+    if (!messages.empty())
+      result["messages"] = messages;
+
+    return result.dump(mIndent);
+  }
+  catch (...)
+  {
+    auto messages = keptMessages();
+    return jsonError(messages.empty() ? "The scan failed." : messages);
+  }
 }
 
 
@@ -6536,6 +7378,8 @@ std::string getTaskSettings(const std::string& taskName)
     return getMcaSettings();
   case CTaskEnum::Task::lna:
     return getLNASettings();
+  case CTaskEnum::Task::scan:
+    return getScanSettings();
   default:
     break;
   }
@@ -6966,6 +7810,12 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("runLyapunov", &runLyapunov);
   emscripten::function("getLyapunovResults", &getLyapunovResults);
   emscripten::function("getMoieties", &getMoieties);
+  emscripten::function("getScanSettings", &getScanSettings);
+  emscripten::function("setScanSettings", &setScanSettings);
+  emscripten::function("getScanItems", &getScanItems);
+  emscripten::function("setScanItems", &setScanItems);
+  emscripten::function("addScanItem", &addScanItem);
+  emscripten::function("runScan", &runScan);
   emscripten::function("getLNASettings", &getLNASettings);
   emscripten::function("setLNASettings", &setLNASettings);
   emscripten::function("runOptimization", &runOptimization);

@@ -33,3 +33,4 @@ there in code, so they need no model file:
    lna
    lyapunov
    moieties
+   scan

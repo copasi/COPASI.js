@@ -1103,6 +1103,20 @@ test('sensitivities', async () => {
     assert.equal(settings.effect, 'Non-Constant Concentrations of Species');
     assert.ok(instance.setTaskSettings(task, settings));
 
+    // the options list the names the settings accept
+    const options = instance.getSensitivityOptions();
+    assert.equal(options.sub_task, 'Steady State');
+    assert.equal(options.sub_tasks.length, 6);
+    assert.ok(options.effects.includes('Single Object'));
+    assert.ok(options.effects.includes(settings.effect));
+    assert.ok(!options.effects.includes('Not Set'));
+    assert.ok(options.causes.includes('Not Set'));
+    assert.deepEqual(instance.getSensitivityOptions('Optimization').effects, ['Single Object']);
+    assert.deepEqual(instance.getSensitivityOptions('Sometimes'), {});
+    assert.ok(instance.getMessages().includes('not a valid sub_task'));
+    assert.ok(!instance.setSensitivitySettings({ effect: 'Not Set' }));
+    instance.getMessages();
+
     // steady state X = A k1(R1)/k1(R4), Y = k1(R3) B / (k1(R2) X)
     assert.ok(instance.setSensitivitySettings({ cause: 'Local Parameter Values', secondary_cause: 'Not Set' }));
     assert.ok(instance.runSensitivities());

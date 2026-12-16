@@ -40,7 +40,42 @@ Settings
 
 ``setSensitivitySettings`` changes only the keys given. Lists that do not
 fit the subtask, unknown names and subtasks return ``false`` and change
-nothing; the reason is in ``getMessages()``.
+nothing; the reason is in ``getMessages()``. The effect cannot be ``Not
+Set``.
+
+Which names a subtask accepts depends on the subtask. ``getSensitivityOptions``
+lists them, for the current subtask or the one given:
+
+.. code-block:: javascript
+
+    console.log(copasi.getSensitivityOptions());
+    // {
+    //   sub_task: 'Steady State',
+    //   sub_tasks: [ 'Evaluation', 'Steady State', 'Time Series',
+    //                'Parameter Estimation', 'Optimization', 'Cross Section' ],
+    //   effects: [
+    //     'Single Object',
+    //     'All Variables of the model',
+    //     'Non-Constant Concentrations of Species',
+    //     'Non-Constant Numbers of Species',
+    //     'Concentration Rates',
+    //     'Particle Rates',
+    //     'Non-Constant Global Quantity Values',
+    //     'Concentration Fluxes of Reactions',
+    //     'Particle Fluxes of Reactions',
+    //     'Real part of eigenvalues of the reduced jacobian',
+    //     'Imaginary part of eigenvalues of the reduced jacobian'
+    //   ],
+    //   causes: [ 'Not Set', 'Single Object', 'Local Parameter Values',
+    //             'All Parameter Values', 'Initial Concentrations' ]
+    // }
+
+    console.log(copasi.getSensitivityOptions('Optimization').effects);
+    // [ 'Single Object' ]
+
+``Single Object`` stands for one object, given by its display name or CN.
+``secondary_cause`` accepts the names of ``causes``. An unknown subtask
+returns ``{}``.
 
 Run the task
 ------------

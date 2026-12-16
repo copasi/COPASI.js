@@ -156,3 +156,22 @@ cmake --build build-copasijs --config=Release
 cd build-copasijs && ctest -V
 ```
 
+### AI Assistance
+
+Parts of this project were developed with the assistance of AI-based tools, including Microsoft Copilot, Claude and ChatGPT. AI-generated suggestions were reviewed, tested, and modified by the project maintainers before inclusion in the codebase and documentation. The maintainers remain responsible for the correctness, licensing, and quality of all contributed content.
+
+
+### Acknowledgements
+This project has been possible thanks to [LiBiS](https://libis.bioquant.uni-heidelberg.de), the Baden-Württemberg Institute for Bioinformatics Infrastructure:
+
+![LiBiS Logo](./docs/_static/libis-logo.svg)
+
+
+and to the BMBF funded [de.NBI](https://www.denbi.de) initiative (031L0104A, W-de.NBI-016)):
+
+![de.NBI logo](./docs/_static/deNBI_logo.jpg)
+
+
+### License
+
+This project is released under the [two clause BSD license](./LICENSE).

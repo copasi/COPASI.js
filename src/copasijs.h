@@ -433,10 +433,28 @@ std::string getSensitivitySettings();
 ///
 /// Only the keys given change. `sub_task` also accepts "Steady-State" and
 /// "Time-Course". Effects and causes may be object list names, CNs or
-/// display names; lists the subtask does not offer are rejected. "Not Set"
-/// as secondary cause removes it. On failure nothing changes.
+/// display names; lists the subtask does not offer (see
+/// getSensitivityOptions) are rejected, and the effect cannot be "Not Set".
+/// "Not Set" as secondary cause removes it. On failure nothing changes.
 /// @return true if successful; on failure the reason is in the messages
 bool setSensitivitySettings(const std::string& json);
+
+/// @brief returns the names setSensitivitySettings accepts for a sub_task
+///
+/// ```json
+/// { "sub_task": "Steady State",
+///   "sub_tasks": ["Evaluation", "Steady State", ...],
+///   "effects": ["Single Object", "All Variables of the model", ...],
+///   "causes": ["Not Set", "Single Object", "Local Parameter Values", ...] }
+/// ```
+///
+/// The lists are COPASI's, in COPASI's order. "Single Object" stands for a
+/// single object given by CN or display name. secondary_cause accepts the
+/// names of causes.
+/// @param subTask the sub_task (as in setSensitivitySettings); empty for the
+///        current one
+/// @return the options; "{}" for an unknown sub_task (reason in the messages)
+std::string getSensitivityOptions(const std::string& subTask = "");
 
 /// @brief runs the sensitivities task with its current settings
 /// @return true on success; on failure getSensitivityResults returns the messages

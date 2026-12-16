@@ -2089,11 +2089,50 @@ TEST_CASE("Sensitivities", "[copasijs][sensitivities]")
   REQUIRE_FALSE(setSensitivitySettings(R"({"effect": "Initial Concentrations"})"));
   REQUIRE(getMessages(0, "").find("not available as effect") != std::string::npos);
   REQUIRE_FALSE(setSensitivitySettings(R"({"cause": "[A]_0", "method": {"name": "No Such Method"}})"));
+  REQUIRE_FALSE(setSensitivitySettings(R"({"effect": "Not Set"})"));
+  REQUIRE(getMessages(0, "").find("the effect must be set") != std::string::npos);
   REQUIRE(getSensitivitySettings() == before);
+
+  // the options list exactly the names the settings accept
+  auto current = ordered_json::parse(getSensitivityOptions());
+  REQUIRE(current["sub_task"] == "Time Series");
+  REQUIRE(current["sub_tasks"].size() == 6);
+  REQUIRE(ordered_json::parse(getSensitivityOptions("Steady-State"))["sub_task"] == "Steady State");
+  REQUIRE(getSensitivityOptions("Sometimes") == "{}");
+  REQUIRE(getMessages(0, "").find("not a valid sub_task") != std::string::npos);
+  auto contains = [](const ordered_json& list, const std::string& name) {
+    return std::find(list.begin(), list.end(), ordered_json(name)) != list.end();
+  };
+  for (const auto& subTask : current["sub_tasks"])
+  {
+    auto options = ordered_json::parse(getSensitivityOptions(subTask.get<std::string>()));
+    CAPTURE(options.dump());
+    REQUIRE(options["sub_task"] == subTask);
+    REQUIRE(contains(options["effects"], "Single Object"));
+    REQUIRE_FALSE(contains(options["effects"], "Not Set"));
+    REQUIRE(contains(options["causes"], "Not Set"));
+    REQUIRE(contains(options["causes"], "Single Object"));
+    for (const char* key : { "effects", "causes" })
+      for (const auto& name : options[key])
+      {
+        if (name == "Single Object")
+          continue;
+        ordered_json settings = { { "sub_task", subTask }, { key == std::string("effects") ? "effect" : "cause", name } };
+        if (key == std::string("causes"))
+          settings["secondary_cause"] = name;
+        CAPTURE(settings.dump());
+        REQUIRE(setSensitivitySettings(settings.dump()));
+      }
+  }
+  auto steady = ordered_json::parse(getSensitivityOptions("Steady State"));
+  REQUIRE(contains(steady["effects"], "Real part of eigenvalues of the reduced jacobian"));
+  REQUIRE(contains(steady["causes"], "Local Parameter Values"));
+  REQUIRE_FALSE(contains(steady["effects"], "Initial Concentrations"));
+  REQUIRE(ordered_json::parse(getSensitivityOptions("Optimization"))["effects"] == ordered_json::array({ "Single Object" }));
   getMessages(0, "");
 
   // a failed run: parameter estimation without experiments
-  REQUIRE(setSensitivitySettings(R"({"sub_task": "Parameter Estimation", "effect": "Not Set"})"));
+  REQUIRE(setSensitivitySettings(R"({"sub_task": "Parameter Estimation", "effect": "[X]"})"));
   REQUIRE_FALSE(runSensitivities(true));
   results = ordered_json::parse(getSensitivityResults());
   CAPTURE(results.dump(2));

@@ -1100,8 +1100,9 @@ class COPASI {
      * `secondary_cause` are object list names as COPASI shows them (e.g.
      * `Non-Constant Concentrations of Species`, `All Parameter Values`), CNs,
      * or display names of single objects (`[X]`, `[A]_0`, `(R1).k1`). Lists
-     * the subtask does not offer are rejected; `Not Set` as secondary cause
-     * removes it. On failure nothing changes.
+     * the subtask does not offer are rejected (see
+     * {@link COPASI#getSensitivityOptions}); the effect cannot be `Not Set`;
+     * `Not Set` as secondary cause removes it. On failure nothing changes.
      * @param {object|string} settings the settings as object or JSON string
      * @returns {boolean} true if successful; otherwise the reason is in
      *          {@link COPASI#getMessages}
@@ -1112,6 +1113,29 @@ class COPASI {
             settings = JSON.stringify(settings);
         }
         return this.Module.setSensitivitySettings(settings);
+    }
+
+    /**
+     * Returns the names {@link COPASI#setSensitivitySettings} accepts for a
+     * sub_task, in COPASI's order:
+     *
+     * ```json
+     * { "sub_task": "Steady State",
+     *   "sub_tasks": ["Evaluation", "Steady State", "Time Series",
+     *                 "Parameter Estimation", "Optimization", "Cross Section"],
+     *   "effects": ["Single Object", "All Variables of the model", ...],
+     *   "causes": ["Not Set", "Single Object", "Local Parameter Values", ...] }
+     * ```
+     *
+     * `Single Object` stands for one object given by CN or display name.
+     * `secondary_cause` accepts the names of `causes`.
+     * @param {string|null} [subTask=null] the sub_task; null for the current one
+     * @returns {object} the options; `{}` for an unknown sub_task (reason in
+     *          {@link COPASI#getMessages})
+     */
+    getSensitivityOptions(subTask = null)
+    {
+        return JSON.parse(this.Module.getSensitivityOptions(subTask ?? ''));
     }
 
     /**

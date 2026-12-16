@@ -5146,6 +5146,8 @@ bool setSensitivitySettings(const std::string& json)
       return settingsError(function, error);
 
     bool isEffect = key == "effect";
+    if (isEffect && !item.isSingleObject() && item.getListType() == CObjectLists::EMPTY_LIST)
+      return settingsError(function, "the effect must be set");
     auto allowed = isEffect ? CSensProblem::getPossibleTargetFunctions(subtaskTask) : CSensProblem::getPossibleVariables(subtaskTask);
     if (!sensListAllowed(item, allowed))
       return settingsError(function, "'" + settings[key].get<std::string>() + "' is not available as " + key + " for the sub_task " + sensSubtaskName(subtask));
@@ -5194,6 +5196,41 @@ bool setSensitivitySettings(const std::string& json)
   }
 
   return true;
+}
+
+std::string getSensitivityOptions(const std::string& subTask)
+{
+  CSensProblem* problem = nullptr;
+  auto* task = getSensTask(&problem);
+  if (task == nullptr || problem == nullptr)
+  {
+    settingsError("getSensitivityOptions", "no Sensitivities task");
+    return "{}";
+  }
+
+  auto subtask = problem->getOldSubTaskType();
+  if (!subTask.empty() && !sensSubtaskFromName(subTask, subtask))
+  {
+    settingsError("getSensitivityOptions", "'" + subTask + "' is not a valid sub_task (Evaluation, Steady State, Time Series, Parameter Estimation, Optimization, Cross Section)");
+    return "{}";
+  }
+
+  auto names = [](const std::vector<CObjectLists::ListType>& types) {
+    ordered_json list = ordered_json::array();
+    for (auto type : types)
+      list.push_back(CObjectLists::ListTypeName[type]);
+    return list;
+  };
+
+  ordered_json result;
+  result["sub_task"] = sensSubtaskName(subtask);
+  result["sub_tasks"] = ordered_json::array();
+  for (const auto& entry : kSensSubtaskNames)
+    result["sub_tasks"].push_back(entry.second);
+  auto subtaskTask = sensSubtaskTask(subtask);
+  result["effects"] = names(CSensProblem::getPossibleTargetFunctions(subtaskTask));
+  result["causes"] = names(CSensProblem::getPossibleVariables(subtaskTask));
+  return result.dump(mIndent);
 }
 
 bool runSensitivities(bool useInitialValues)
@@ -8282,6 +8319,7 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getSensitivitySettings", &getSensitivitySettings);
   emscripten::function("setSensitivitySettings", &setSensitivitySettings);
   emscripten::function("runSensitivities", &runSensitivities);
+  emscripten::function("getSensitivityOptions", &getSensitivityOptions);
   emscripten::function("getSensitivityResults", &getSensitivityResults);
   emscripten::function("getScanSettings", &getScanSettings);
   emscripten::function("setScanSettings", &setScanSettings);

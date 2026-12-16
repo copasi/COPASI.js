@@ -275,6 +275,16 @@ export interface SensitivitySettings {
     secondary_cause: string;
 }
 
+/** Names accepted by setSensitivitySettings() for a sub_task, from getSensitivityOptions(). */
+export interface SensitivityOptions {
+    sub_task: string;
+    sub_tasks: string[];
+    /** object list names; "Single Object" stands for a CN or display name */
+    effects: string[];
+    /** also valid for secondary_cause; includes "Not Set" */
+    causes: string[];
+}
+
 /** An annotated array of any number of dimensions. */
 export interface SensitivityArray {
     /** one per effect / cause / secondary cause with more than one element */
@@ -540,6 +550,8 @@ export default class COPASI {
     getSensitivitySettings(): SensitivitySettings;
     /** Changes only the keys given; on failure nothing changes (reason in getMessages()). */
     setSensitivitySettings(settings: Partial<SensitivitySettings> | string): boolean;
+    /** Valid sub_task, effect and cause names for a sub_task (default: the current one); {} for an unknown sub_task. */
+    getSensitivityOptions(subTask?: string | null): SensitivityOptions | Record<string, never>;
     runSensitivities(useInitialValues?: boolean): boolean;
     getSensitivityResults(): SensitivityResult;
     getScaledSensitivities(runFirst?: boolean): SensitivityArray | null;

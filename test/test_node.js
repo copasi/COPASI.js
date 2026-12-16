@@ -1087,6 +1087,56 @@ test('Lyapunov exponents: settings, run and results', async () => {
     instance.destroy();
 });
 
+test('sensitivities', async () => {
+    const Module = await getModule();
+    const instance = createInstance(Module);
+    const data = fs.readFileSync(path.resolve(__dirname, '../example_files/brusselator.cps'), 'utf8');
+    assert.equal(instance.loadModel(data).status, 'success');
+
+    const task = instance.TaskNames.Sensitivities;
+    assert.deepEqual(instance.getSensitivityResults(), { status: 'error', messages: 'no results' });
+    assert.equal(instance.getScaledSensitivities(), null);
+
+    const settings = instance.getTaskSettings(task);
+    assert.deepEqual(settings, instance.getSensitivitySettings());
+    assert.equal(settings.sub_task, 'Steady State');
+    assert.equal(settings.effect, 'Non-Constant Concentrations of Species');
+    assert.ok(instance.setTaskSettings(task, settings));
+
+    // steady state X = A k1(R1)/k1(R4), Y = k1(R3) B / (k1(R2) X)
+    assert.ok(instance.setSensitivitySettings({ cause: 'Local Parameter Values', secondary_cause: 'Not Set' }));
+    assert.ok(instance.runSensitivities());
+    const results = instance.getSensitivityResults();
+    assert.equal(results.status, 'success', JSON.stringify(results));
+    const scaled = results.scaled;
+    assert.equal(scaled.dimensions.length, 2);
+    const [species, parameters] = scaled.dimensions.map(d => d.names);
+    const value = (s, p) => scaled.values[species.indexOf(s)][parameters.indexOf(p)];
+    assert.ok(Math.abs(value('[X]', '(R1).k1') - 1) < 1e-3);
+    assert.ok(Math.abs(value('[X]', '(R4).k1') + 1) < 1e-3);
+    assert.ok(Math.abs(value('[Y]', '(R2).k1') + 1) < 1e-3);
+    assert.ok(Math.abs(value('[Y]', '(R3).k1') - 1) < 1e-3);
+    assert.deepEqual(instance.getScaledSensitivities(), scaled);
+    assert.deepEqual(instance.getUnscaledSensitivities(), results.unscaled);
+    assert.equal(instance.getSummarizedSensitivities().dimensions.length, 1);
+
+    // a single effect and cause: a number, no summarized result
+    assert.ok(instance.setSensitivitySettings({ effect: '[X]', cause: '[A]_0' }));
+    const single = instance.getScaledSensitivities(true);
+    assert.equal(single.dimensions.length, 0);
+    assert.ok(Math.abs(single.values - 1) < 1e-3);
+    assert.equal(instance.getSummarizedSensitivities(), null);
+
+    // invalid settings change nothing
+    const before = instance.getSensitivitySettings();
+    assert.equal(instance.setSensitivitySettings({ effect: 'Initial Concentrations' }), false);
+    assert.ok(instance.getMessages().includes('not available as effect'));
+    assert.equal(instance.setSensitivitySettings({ sub_task: 'Sometimes' }), false);
+    assert.deepEqual(instance.getSensitivitySettings(), before);
+
+    instance.destroy();
+});
+
 test('elementary flux modes', async () => {
     const Module = await getModule();
     const instance = createInstance(Module);

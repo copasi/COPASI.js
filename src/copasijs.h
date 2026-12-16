@@ -410,6 +410,62 @@ std::string getMoieties();
 /// and the reason is in getMessages().
 std::string getElementaryFluxModes();
 
+/// @brief returns the settings of the sensitivities task as json string
+///
+/// ```json
+/// {
+///   "update_model": false,
+///   "scheduled": false,
+///   "method": { "Delta factor": 0.001, "Delta minimum": 1e-12, "name": "Sensitivities Method" },
+///   "sub_task": "Steady State",
+///   "effect": "Non-Constant Concentrations of Species",
+///   "cause": "All Parameter Values",
+///   "secondary_cause": "Not Set"
+/// }
+/// ```
+///
+/// `sub_task` is one of Evaluation, Steady State, Time Series, Parameter
+/// Estimation, Optimization, Cross Section. Effects and causes are object
+/// list names, or the display name of a single object.
+std::string getSensitivitySettings();
+
+/// @brief changes the sensitivities task from json in the format of getSensitivitySettings
+///
+/// Only the keys given change. `sub_task` also accepts "Steady-State" and
+/// "Time-Course". Effects and causes may be object list names, CNs or
+/// display names; lists the subtask does not offer are rejected. "Not Set"
+/// as secondary cause removes it. On failure nothing changes.
+/// @return true if successful; on failure the reason is in the messages
+bool setSensitivitySettings(const std::string& json);
+
+/// @brief runs the sensitivities task with its current settings
+/// @return true on success; on failure getSensitivityResults returns the messages
+bool runSensitivities(bool useInitialValues = true);
+
+/// @brief returns the results of the last sensitivities run as json string
+///
+/// ```json
+/// {
+///   "status": "success",
+///   "scaled": {
+///     "dimensions": [
+///       { "description": "Target functions, ...", "names": ["[X]", "[Y]"] },
+///       { "description": "Variables 1, ...", "names": ["(R1).k1", "(R4).k1"] }
+///     ],
+///     "values": [[1, -1], [-1, 1]]
+///   },
+///   "unscaled": { ... },
+///   "summarized": { ... }
+/// }
+/// ```
+///
+/// One dimension per effect / cause / secondary cause with more than one
+/// element, in that order; `values` is nested once per dimension (a number
+/// for none). `summarized` (the 2-norm over the effects) only when the
+/// effect is a list. Errors: `{"status": "error", "messages": "..."}`
+/// ("no results" before a run).
+std::string getSensitivityResults();
+
 /// @brief returns the settings of the parameter scan task as json string
 ///
 /// ```json
@@ -1151,17 +1207,18 @@ std::string getCurrentValidationFit(bool computeCurrentSolution=true);
 /// @brief returns the settings of a task as json string
 ///
 /// For Optimization, Metabolic Control Analysis, Linear Noise
-/// Approximation and Scan this is the output of getOptSettings,
-/// getMcaSettings, getLNASettings and getScanSettings.
+/// Approximation, Scan and Sensitivities this is the output of
+/// getOptSettings, getMcaSettings, getLNASettings, getScanSettings and
+/// getSensitivitySettings.
 /// @param taskName the name of the task to get
 /// @return the settings of the task as json string
 std::string getTaskSettings(const std::string& taskName);
 
 /// @brief sets the settings of a task from a json string
 ///
-/// Optimization, Metabolic Control Analysis, Linear Noise Approximation and
-/// Scan are set with setOptSettings, setMcaSettings, setLNASettings and
-/// setScanSettings. A method
+/// Optimization, Metabolic Control Analysis, Linear Noise Approximation,
+/// Scan and Sensitivities are set with setOptSettings, setMcaSettings,
+/// setLNASettings, setScanSettings and setSensitivitySettings. A method
 /// name that is not valid for the task fails the call without changes.
 /// @param taskName the name of the task to set
 /// @param settings the settings as json string

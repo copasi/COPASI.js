@@ -46,6 +46,8 @@ class COPASI {
         Scan: 'Scan',
         /** Elementary Flux Modes */
         ElementaryFluxModes: 'Elementary Flux Modes',
+        /** Sensitivities */
+        Sensitivities: 'Sensitivities',
     };
 
     /**
@@ -1066,6 +1068,137 @@ class COPASI {
     }
 
     /**
+     * Returns the settings of the sensitivities task (also returned by
+     * `getTaskSettings('Sensitivities')`). The keys follow COPASI's Python
+     * package basico.
+     *
+     * ```json
+     * {
+     *   "update_model": false,
+     *   "scheduled": false,
+     *   "method": { "Delta factor": 0.001, "Delta minimum": 1e-12, "name": "Sensitivities Method" },
+     *   "sub_task": "Steady State",
+     *   "effect": "Non-Constant Concentrations of Species",
+     *   "cause": "All Parameter Values",
+     *   "secondary_cause": "Not Set"
+     * }
+     * ```
+     * @returns {object} the sensitivities settings
+     */
+    getSensitivitySettings()
+    {
+        return JSON.parse(this.Module.getSensitivitySettings());
+    }
+
+    /**
+     * Changes the sensitivities task (also reached through
+     * `setTaskSettings('Sensitivities', ...)`). Only the keys given change.
+     *
+     * `sub_task` is one of `Evaluation`, `Steady State`, `Time Series`,
+     * `Parameter Estimation`, `Optimization`, `Cross Section` (also
+     * `Steady-State` and `Time-Course`). `effect`, `cause` and
+     * `secondary_cause` are object list names as COPASI shows them (e.g.
+     * `Non-Constant Concentrations of Species`, `All Parameter Values`), CNs,
+     * or display names of single objects (`[X]`, `[A]_0`, `(R1).k1`). Lists
+     * the subtask does not offer are rejected; `Not Set` as secondary cause
+     * removes it. On failure nothing changes.
+     * @param {object|string} settings the settings as object or JSON string
+     * @returns {boolean} true if successful; otherwise the reason is in
+     *          {@link COPASI#getMessages}
+     */
+    setSensitivitySettings(settings)
+    {
+        if (typeof settings !== 'string') {
+            settings = JSON.stringify(settings);
+        }
+        return this.Module.setSensitivitySettings(settings);
+    }
+
+    /**
+     * Runs the sensitivities task with its current settings.
+     * @param {boolean} [useInitialValues=true] whether to start from the initial values
+     * @returns {boolean} true on success; on failure
+     *   {@link COPASI#getSensitivityResults} returns the messages
+     */
+    runSensitivities(useInitialValues = true)
+    {
+        return this.Module.runSensitivities(useInitialValues);
+    }
+
+    /**
+     * Returns the results of the last sensitivities run.
+     *
+     * ```json
+     * {
+     *   "status": "success",
+     *   "scaled": {
+     *     "dimensions": [
+     *       { "description": "Target functions, ...", "names": ["[X]", "[Y]"] },
+     *       { "description": "Variables 1, ...", "names": ["(R1).k1", "(R4).k1"] }
+     *     ],
+     *     "values": [[1, -1], [-1, 1]]
+     *   },
+     *   "unscaled": { ... },
+     *   "summarized": { ... }
+     * }
+     * ```
+     *
+     * There is one dimension for each of effect, cause and secondary cause
+     * that has more than one element, in that order; `values` is nested once
+     * per dimension (a number when there is none). `summarized` (the 2-norm
+     * over the effects) is there only when the effect is a list. Errors:
+     * `{ "status": "error", "messages": "..." }` (`"no results"` before a run).
+     * @returns {object} the results
+     */
+    getSensitivityResults()
+    {
+        return JSON.parse(this.Module.getSensitivityResults());
+    }
+
+    /**
+     * The scaled sensitivities of the last run (see
+     * {@link COPASI#getSensitivityResults}).
+     * @param {boolean} [runFirst=false] run the task first
+     * @returns {object|null} the scaled result, or null when there is none
+     */
+    getScaledSensitivities(runFirst = false)
+    {
+        return this._sensitivityResult('scaled', runFirst);
+    }
+
+    /**
+     * The unscaled sensitivities of the last run (see
+     * {@link COPASI#getSensitivityResults}).
+     * @param {boolean} [runFirst=false] run the task first
+     * @returns {object|null} the unscaled result, or null when there is none
+     */
+    getUnscaledSensitivities(runFirst = false)
+    {
+        return this._sensitivityResult('unscaled', runFirst);
+    }
+
+    /**
+     * The summarized sensitivities of the last run: the 2-norm of the scaled
+     * result over the effects (see {@link COPASI#getSensitivityResults}).
+     * @param {boolean} [runFirst=false] run the task first
+     * @returns {object|null} the summarized result, or null when there is
+     *          none (e.g. the effect is a single object)
+     */
+    getSummarizedSensitivities(runFirst = false)
+    {
+        return this._sensitivityResult('summarized', runFirst);
+    }
+
+    _sensitivityResult(key, runFirst)
+    {
+        if (runFirst) {
+            this.runSensitivities();
+        }
+        const results = this.getSensitivityResults();
+        return results.status === 'success' && key in results ? results[key] : null;
+    }
+
+    /**
      * Returns the settings of the parameter scan task (also returned by
      * `getTaskSettings('Scan')`). The keys follow COPASI's Python package
      * basico.
@@ -1207,8 +1340,9 @@ class COPASI {
      * Retrieves the task settings for the given task.
      *
      * For Optimization, Metabolic Control Analysis, Linear Noise
-     * Approximation and Scan this is the same as {@link COPASI#optSettings},
-     * `getMcaSettings`, `getLNASettings` and {@link COPASI#getScanSettings}.
+     * Approximation, Scan and Sensitivities this is the same as
+     * {@link COPASI#optSettings}, `getMcaSettings`, `getLNASettings`,
+     * {@link COPASI#getScanSettings} and {@link COPASI#getSensitivitySettings}.
      * @param {string} taskName the name of the task to get
      * @returns {object} the settings of the task as object
      */
@@ -1220,9 +1354,10 @@ class COPASI {
     /**
      * Sets the task settings for the given task.
      *
-     * Optimization, Metabolic Control Analysis, Linear Noise Approximation
-     * and Scan are set as by {@link COPASI#optSettings}, `setMcaSettings`,
-     * `setLNASettings` and {@link COPASI#setScanSettings}. A method name that is not valid
+     * Optimization, Metabolic Control Analysis, Linear Noise Approximation,
+     * Scan and Sensitivities are set as by {@link COPASI#optSettings},
+     * `setMcaSettings`, `setLNASettings`, {@link COPASI#setScanSettings} and
+     * {@link COPASI#setSensitivitySettings}. A method name that is not valid
      * for the task fails the call and changes nothing.
      * @param {string} taskName the name of the task to set
      * @param {object|string} settings the settings as object or json string

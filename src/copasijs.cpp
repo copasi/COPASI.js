@@ -72,6 +72,9 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <copasi/elementaryFluxModes/CEFMTask.h>
 #include <copasi/elementaryFluxModes/CEFMProblem.h>
 #include <copasi/elementaryFluxModes/CFluxMode.h>
+#include <copasi/sensitivities/CSensTask.h>
+#include <copasi/sensitivities/CSensProblem.h>
+#include <copasi/model/CObjectLists.h>
 #include <copasi/scan/CScanProblem.h>
 #include <copasi/model/CMoiety.h>
 #include <copasi/model/CMetabNameInterface.h>
@@ -87,6 +90,7 @@ extern "C" void __wrap___cxa_throw(void* ex, void* type, void (*dest)(void*))
 #include <set>
 #include <map>
 #include <optional>
+#include <functional>
 #include <filesystem>
 #include <stdexcept>
 #include <fstream>
@@ -1075,6 +1079,8 @@ void updateInitialValuesCached(CModel* model, const CDataObject* changedObject, 
 // Messages of the last failed Lyapunov run; empty after a successful run and
 // after loading a model (clearLists).
 static std::string mLyapunovError;
+// messages of the last failed sensitivities run; "no results" before a run
+static std::string mSensitivitiesError = "no results";
 
 void destroyAPI()
 {
@@ -1091,6 +1097,7 @@ void clearLists()
 {
   clearInitialSequences();
   mLyapunovError.clear();
+  mSensitivitiesError = "no results";
   mFloatingSpecies.clear();
   mFloatingSpeciesIdMap.clear();
   mFloatingSpeciesOrder.clear();
@@ -3904,6 +3911,8 @@ bool setTaskSettings(const std::string& taskName, const std::string& settingsJso
     return setLNASettings(settingsJson);
   case CTaskEnum::Task::scan:
     return setScanSettings(settingsJson);
+  case CTaskEnum::Task::sens:
+    return setSensitivitySettings(settingsJson);
   default:
     break;
   }
@@ -4919,6 +4928,373 @@ std::string getElementaryFluxModes()
   }
 
   return modes.dump(mIndent);
+}
+
+// ---------------------------------------------------------------------------
+// Sensitivities task
+//
+// Settings use the keys of COPASI's Python package basico: sub_task, effect,
+// cause and secondary_cause. Effects and causes are object list names (as
+// COPASI's GUI shows them), CNs, or display names.
+
+static const std::vector<std::pair<CSensProblem::SubtaskType, std::string>> kSensSubtaskNames = {
+  { CSensProblem::SubtaskType::Evaluation, "Evaluation" },
+  { CSensProblem::SubtaskType::SteadyState, "Steady State" },
+  { CSensProblem::SubtaskType::TimeSeries, "Time Series" },
+  { CSensProblem::SubtaskType::ParameterEstimation, "Parameter Estimation" },
+  { CSensProblem::SubtaskType::Optimization, "Optimization" },
+  { CSensProblem::SubtaskType::CrossSection, "Cross Section" },
+};
+
+static bool sensSubtaskFromName(const std::string& name, CSensProblem::SubtaskType& type)
+{
+  // the task names used elsewhere are accepted too
+  if (name == "Steady-State")
+  {
+    type = CSensProblem::SubtaskType::SteadyState;
+    return true;
+  }
+  if (name == "Time-Course")
+  {
+    type = CSensProblem::SubtaskType::TimeSeries;
+    return true;
+  }
+  for (const auto& entry : kSensSubtaskNames)
+    if (entry.second == name)
+    {
+      type = entry.first;
+      return true;
+    }
+  return false;
+}
+
+static std::string sensSubtaskName(CSensProblem::SubtaskType type)
+{
+  for (const auto& entry : kSensSubtaskNames)
+    if (entry.first == type)
+      return entry.second;
+  return kSensSubtaskNames[0].second;
+}
+
+// the task COPASI uses to decide which object lists a subtask allows
+static CTaskEnum::Task sensSubtaskTask(CSensProblem::SubtaskType type)
+{
+  switch (type)
+  {
+  case CSensProblem::SubtaskType::SteadyState:
+    return CTaskEnum::Task::steadyState;
+  case CSensProblem::SubtaskType::TimeSeries:
+    return CTaskEnum::Task::timeCourse;
+  case CSensProblem::SubtaskType::ParameterEstimation:
+    return CTaskEnum::Task::parameterFitting;
+  case CSensProblem::SubtaskType::Optimization:
+    return CTaskEnum::Task::optimization;
+  case CSensProblem::SubtaskType::CrossSection:
+    return CTaskEnum::Task::crosssection;
+  default:
+    return CTaskEnum::Task::UnsetTask;
+  }
+}
+
+static CSensTask* getSensTask(CSensProblem** ppProblem = nullptr)
+{
+  auto* task = getTaskPtr<CSensTask>("Sensitivities");
+  if (ppProblem != nullptr)
+    *ppProblem = task != nullptr ? dynamic_cast<CSensProblem*>(task->getProblem()) : nullptr;
+  return task;
+}
+
+static std::string sensItemName(const CSensItem& item)
+{
+  if (!item.isSingleObject())
+    return item.getListTypeDisplayName();
+
+  const auto* obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(item.getSingleObjectCN()));
+  if (obj == nullptr)
+    return item.getSingleObjectCN();
+  return obj->getObjectDisplayName();
+}
+
+// Converts an effect or cause name to a CSensItem: an object list name, a CN
+// or a display name (a non-reference object means its value).
+static bool sensItemFromName(const ordered_json& value, CSensItem& item, std::string& error)
+{
+  if (!value.is_string())
+  {
+    error = "effects and causes must be names";
+    return false;
+  }
+  auto name = value.get<std::string>();
+
+  for (int i = CObjectLists::EMPTY_LIST; i <= CObjectLists::REDUCED_JACOBIAN_EV_IM; ++i)
+    if (CObjectLists::ListTypeName[i] == name && i != CObjectLists::SINGLE_OBJECT)
+    {
+      item = CSensItem(static_cast<CObjectLists::ListType>(i));
+      return true;
+    }
+
+  const CDataObject* obj = nullptr;
+  if (name.find("CN=") == 0)
+  {
+    obj = dynamic_cast<const CDataObject*>(pDataModel->getObject(CCommonName(name)));
+    if (obj != nullptr && obj->getObjectName().find("[not found]") != std::string::npos)
+      obj = nullptr;
+  }
+  else
+  {
+    obj = pDataModel->findObjectByDisplayName(name);
+    if (obj != nullptr && obj->getObjectType() != "Reference")
+      obj = obj->getValueObject();
+  }
+
+  if (obj == nullptr)
+  {
+    error = "cannot resolve '" + name + "' (an object list name, a CN or a display name)";
+    return false;
+  }
+
+  item = CSensItem(std::string(obj->getCN()));
+  return true;
+}
+
+static bool sensListAllowed(const CSensItem& item, const std::vector<CObjectLists::ListType>& allowed)
+{
+  auto type = item.isSingleObject() ? CObjectLists::SINGLE_OBJECT : item.getListType();
+  if (type == CObjectLists::EMPTY_LIST)
+    return true;
+  return std::find(allowed.begin(), allowed.end(), type) != allowed.end();
+}
+
+std::string getSensitivitySettings()
+{
+  CSensProblem* problem = nullptr;
+  auto* task = getSensTask(&problem);
+  if (task == nullptr || problem == nullptr)
+    return "{}";
+
+  ordered_json settings;
+  settings["update_model"] = task->isUpdateModel();
+  settings["scheduled"] = task->isScheduled();
+
+  auto* method = task->getMethod();
+  if (method != nullptr)
+  {
+    settings["method"] = convertGroupToJson(method);
+    settings["method"]["name"] = method->getObjectName();
+  }
+
+  settings["sub_task"] = sensSubtaskName(problem->getOldSubTaskType());
+  settings["effect"] = sensItemName(problem->getTargetFunctions());
+  auto variables = problem->getNumberOfVariables();
+  settings["cause"] = variables > 0 ? sensItemName(problem->getVariables(0)) : CObjectLists::ListTypeName[CObjectLists::EMPTY_LIST];
+  settings["secondary_cause"] = variables > 1 ? sensItemName(problem->getVariables(1)) : CObjectLists::ListTypeName[CObjectLists::EMPTY_LIST];
+  return settings.dump(mIndent);
+}
+
+bool setSensitivitySettings(const std::string& json)
+{
+  const std::string function = "setSensitivitySettings";
+  ensureModel();
+  CSensProblem* problem = nullptr;
+  auto* task = getSensTask(&problem);
+  if (task == nullptr || problem == nullptr)
+    return settingsError(function, "no Sensitivities task");
+
+  ordered_json settings;
+  try
+  {
+    settings = ordered_json::parse(json);
+  }
+  catch (const std::exception& e)
+  {
+    return settingsError(function, std::string("invalid JSON: ") + e.what());
+  }
+  if (!settings.is_object())
+    return settingsError(function, "settings must be a JSON object");
+
+  // validate everything first, so that a failed call changes nothing
+
+  for (const char* key : { "update_model", "scheduled" })
+    if (settings.contains(key) && !settings[key].is_boolean())
+      return settingsError(function, std::string(key) + " must be true or false");
+
+  if (settings.contains("method") && !settings["method"].is_object())
+    return settingsError(function, "method must be a JSON object");
+  CTaskEnum::Method methodType;
+  {
+    std::string error;
+    if (!checkMethodName(*task, settings, methodType, error))
+      return settingsError(function, error);
+  }
+
+  auto subtask = problem->getOldSubTaskType();
+  if (settings.contains("sub_task"))
+  {
+    if (!settings["sub_task"].is_string() || !sensSubtaskFromName(settings["sub_task"].get<std::string>(), subtask))
+      return settingsError(function, settings["sub_task"].dump() + " is not a valid sub_task (Evaluation, Steady State, Time Series, Parameter Estimation, Optimization, Cross Section)");
+  }
+
+  auto subtaskTask = sensSubtaskTask(subtask);
+  std::optional<CSensItem> effect, cause, secondaryCause;
+  for (const std::string key : { "effect", "cause", "secondary_cause" })
+  {
+    if (!settings.contains(key))
+      continue;
+    CSensItem item;
+    std::string error;
+    if (!sensItemFromName(settings[key], item, error))
+      return settingsError(function, error);
+
+    bool isEffect = key == "effect";
+    auto allowed = isEffect ? CSensProblem::getPossibleTargetFunctions(subtaskTask) : CSensProblem::getPossibleVariables(subtaskTask);
+    if (!sensListAllowed(item, allowed))
+      return settingsError(function, "'" + settings[key].get<std::string>() + "' is not available as " + key + " for the sub_task " + sensSubtaskName(subtask));
+
+    if (isEffect)
+      effect = item;
+    else if (key == "cause")
+      cause = item;
+    else
+      secondaryCause = item;
+  }
+
+  // apply
+
+  if (settings.contains("update_model"))
+    task->setUpdateModel(settings["update_model"].get<bool>());
+  if (settings.contains("scheduled"))
+    task->setScheduled(settings["scheduled"].get<bool>());
+  if (settings.contains("method"))
+  {
+    if (methodType != CTaskEnum::Method::UnsetMethod)
+      task->setMethodType(methodType);
+    setGroupFromJson(task->getMethod(), settings["method"]);
+  }
+  if (settings.contains("sub_task"))
+    problem->setOldSubTaskType(subtask);
+  if (effect)
+    problem->setTargetFunctions(*effect);
+
+  // the causes are the problem's variables 0 and 1; an empty secondary cause
+  // removes the second variable
+  auto setVariable = [problem](size_t index, const CSensItem& item) {
+    while (problem->getNumberOfVariables() < index)
+      problem->addVariables(CSensItem(CObjectLists::EMPTY_LIST));
+    problem->changeVariables(index, item);
+  };
+  if (cause)
+    setVariable(0, *cause);
+  if (secondaryCause)
+  {
+    if (secondaryCause->isSingleObject() || secondaryCause->getListType() != CObjectLists::EMPTY_LIST)
+      setVariable(1, *secondaryCause);
+    else
+      while (problem->getNumberOfVariables() > 1)
+        problem->removeVariables(problem->getNumberOfVariables() - 1);
+  }
+
+  return true;
+}
+
+bool runSensitivities(bool useInitialValues)
+{
+  auto* task = getSensTask();
+  if (task == nullptr)
+  {
+    mSensitivitiesError = "no Sensitivities task";
+    return false;
+  }
+
+  CCopasiMessage::clearDeque();
+  bool success = false;
+  try
+  {
+    success = task->initialize(CCopasiTask::OUTPUT_UI, pDataModel, nullptr)
+      && task->process(useInitialValues);
+  }
+  catch (...)
+  {
+    success = false;
+  }
+
+  try
+  {
+    task->restore(success);
+  }
+  catch (...)
+  {
+  }
+
+  if (!success)
+  {
+    mSensitivitiesError = keptMessages();
+    if (mSensitivitiesError.empty())
+      mSensitivitiesError = "The sensitivities could not be calculated.";
+    return false;
+  }
+
+  mSensitivitiesError.clear();
+  return true;
+}
+
+// An annotated array of any dimensionality: one entry per dimension with
+// COPASI's description and the element names, and the values nested once per
+// dimension (a number for none).
+static ordered_json convertDataArrayN(const CDataArray* pArray)
+{
+  ordered_json result;
+  result["dimensions"] = ordered_json::array();
+  result["values"] = nullptr;
+  if (pArray == nullptr || pArray->getArray() == nullptr)
+    return result;
+
+  const auto* array = pArray->getArray();
+  size_t dims = pArray->dimensionality();
+  auto sizes = array->size();
+
+  for (size_t d = 0; d < dims; ++d)
+  {
+    ordered_json dimension;
+    dimension["description"] = pArray->getDimensionDescription(d);
+    dimension["names"] = pArray->getAnnotationsString(d);
+    result["dimensions"].push_back(dimension);
+  }
+
+  CArrayInterface::index_type index(dims, 0);
+  std::function<ordered_json(size_t)> build = [&](size_t d) -> ordered_json {
+    if (d == dims)
+      return (*array)[index];
+    ordered_json values = ordered_json::array();
+    for (size_t i = 0; i < sizes[d]; ++i)
+    {
+      index[d] = i;
+      values.push_back(build(d + 1));
+    }
+    return values;
+  };
+  result["values"] = build(0);
+  return result;
+}
+
+std::string getSensitivityResults()
+{
+  ordered_json result;
+  CSensProblem* problem = nullptr;
+  auto* task = getSensTask(&problem);
+
+  if (!mSensitivitiesError.empty() || task == nullptr || problem == nullptr)
+  {
+    result["status"] = "error";
+    result["messages"] = mSensitivitiesError.empty() ? std::string("no Sensitivities task") : mSensitivitiesError;
+    return result.dump(mIndent);
+  }
+
+  result["status"] = "success";
+  result["scaled"] = convertDataArrayN(problem->getScaledResultAnnotated());
+  result["unscaled"] = convertDataArrayN(problem->getResultAnnotated());
+  if (problem->collapsRequested())
+    result["summarized"] = convertDataArrayN(problem->getCollapsedResultAnnotated());
+  return result.dump(mIndent);
 }
 
 // ---------------------------------------------------------------------------
@@ -7470,6 +7846,8 @@ std::string getTaskSettings(const std::string& taskName)
     return getLNASettings();
   case CTaskEnum::Task::scan:
     return getScanSettings();
+  case CTaskEnum::Task::sens:
+    return getSensitivitySettings();
   default:
     break;
   }
@@ -7901,6 +8279,10 @@ EMSCRIPTEN_BINDINGS(copasi_binding)
   emscripten::function("getLyapunovResults", &getLyapunovResults);
   emscripten::function("getMoieties", &getMoieties);
   emscripten::function("getElementaryFluxModes", &getElementaryFluxModes);
+  emscripten::function("getSensitivitySettings", &getSensitivitySettings);
+  emscripten::function("setSensitivitySettings", &setSensitivitySettings);
+  emscripten::function("runSensitivities", &runSensitivities);
+  emscripten::function("getSensitivityResults", &getSensitivityResults);
   emscripten::function("getScanSettings", &getScanSettings);
   emscripten::function("setScanSettings", &setScanSettings);
   emscripten::function("getScanItems", &getScanItems);

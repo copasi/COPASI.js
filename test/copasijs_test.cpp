@@ -1969,6 +1969,148 @@ TEST_CASE("Lyapunov exponents", "[copasijs][lyapunov]")
   REQUIRE(results["messages"] == "no results");
 }
 
+TEST_CASE("Sensitivities", "[copasijs][sensitivities]")
+{
+  using nlohmann::ordered_json;
+  Instance instance;
+  std::string model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(!model.empty());
+  REQUIRE(model != "Error loading model");
+
+  // no run yet
+  auto results = ordered_json::parse(getSensitivityResults());
+  REQUIRE(results["status"] == "error");
+  REQUIRE(results["messages"] == "no results");
+
+  // the file's settings: steady state, species concentrations by all parameters
+  auto settings = ordered_json::parse(getTaskSettings("Sensitivities"));
+  CAPTURE(settings.dump(2));
+  REQUIRE(settings == ordered_json::parse(getSensitivitySettings()));
+  REQUIRE(settings["sub_task"] == "Steady State");
+  REQUIRE(settings["effect"] == "Non-Constant Concentrations of Species");
+  REQUIRE(settings["cause"] == "All Parameter Values");
+  REQUIRE(settings["secondary_cause"] == "Not Set");
+  REQUIRE(settings["method"]["name"] == "Sensitivities Method");
+  REQUIRE(settings["method"]["Delta factor"] == 0.001);
+  REQUIRE(setTaskSettings("Sensitivities", settings.dump()));
+  REQUIRE(ordered_json::parse(getSensitivitySettings()) == settings);
+
+  auto indexOf = [](const ordered_json& dimension, const std::string& name) {
+    auto names = dimension["names"].get<std::vector<std::string>>();
+    auto it = std::find(names.begin(), names.end(), name);
+    REQUIRE(it != names.end());
+    return static_cast<size_t>(it - names.begin());
+  };
+
+  // steady state X = A k1(R1) / k1(R4), Y = k1(R3) B / (k1(R2) X):
+  // scaled d[X]/d[A]_0 = 1, d[Y]/d[A]_0 = -1 (one dimension: the species)
+  REQUIRE(setSensitivitySettings(R"({"sub_task": "Steady-State", "cause": "[A]_0"})"));
+  REQUIRE(ordered_json::parse(getSensitivitySettings())["cause"] == "[A]_0");
+  REQUIRE(runSensitivities(true));
+  results = ordered_json::parse(getSensitivityResults());
+  CAPTURE(results.dump(2));
+  REQUIRE(results["status"] == "success");
+  auto scaled = results["scaled"];
+  REQUIRE(scaled["dimensions"].size() == 1);
+  size_t x = indexOf(scaled["dimensions"][0], "[X]");
+  size_t y = indexOf(scaled["dimensions"][0], "[Y]");
+  REQUIRE_THAT(scaled["values"][x].get<double>(), Catch::Matchers::WithinAbs(1.0, 1e-3));
+  REQUIRE_THAT(scaled["values"][y].get<double>(), Catch::Matchers::WithinAbs(-1.0, 1e-3));
+  REQUIRE(results["unscaled"]["dimensions"].size() == 1);
+  // summarized: the 2-norm over the effects, no dimension left
+  REQUIRE(results["summarized"]["dimensions"].size() == 0);
+  REQUIRE_THAT(results["summarized"]["values"].get<double>(), Catch::Matchers::WithinAbs(std::sqrt(2.0), 1e-3));
+
+  // two dimensions: species x local parameters
+  REQUIRE(setSensitivitySettings(R"({"cause": "Local Parameter Values"})"));
+  REQUIRE(runSensitivities(true));
+  results = ordered_json::parse(getSensitivityResults());
+  CAPTURE(results.dump(2));
+  scaled = results["scaled"];
+  REQUIRE(scaled["dimensions"].size() == 2);
+  x = indexOf(scaled["dimensions"][0], "[X]");
+  y = indexOf(scaled["dimensions"][0], "[Y]");
+  const std::vector<std::pair<std::string, std::pair<double, double>>> expected = {
+    { "(R1).k1", { 1, -1 } }, { "(R2).k1", { 0, -1 } }, { "(R3).k1", { 0, 1 } }, { "(R4).k1", { -1, 1 } } };
+  for (const auto& [parameter, xy] : expected)
+  {
+    CAPTURE(parameter);
+    size_t p = indexOf(scaled["dimensions"][1], parameter);
+    REQUIRE_THAT(scaled["values"][x][p].get<double>(), Catch::Matchers::WithinAbs(xy.first, 1e-3));
+    REQUIRE_THAT(scaled["values"][y][p].get<double>(), Catch::Matchers::WithinAbs(xy.second, 1e-3));
+  }
+  REQUIRE(results["summarized"]["dimensions"].size() == 1);
+  REQUIRE(results["summarized"]["values"].size() == 4);
+
+  // three dimensions with a secondary cause (second derivatives)
+  REQUIRE(setSensitivitySettings(R"({"secondary_cause": "Local Parameter Values"})"));
+  REQUIRE(ordered_json::parse(getSensitivitySettings())["secondary_cause"] == "Local Parameter Values");
+  REQUIRE(runSensitivities(true));
+  results = ordered_json::parse(getSensitivityResults());
+  scaled = results["scaled"];
+  REQUIRE(scaled["dimensions"].size() == 3);
+  REQUIRE(scaled["values"].size() == 2);
+  REQUIRE(scaled["values"][0].size() == 4);
+  REQUIRE(scaled["values"][0][0].size() == 4);
+  REQUIRE(results["summarized"]["dimensions"].size() == 2);
+
+  // "Not Set" removes the secondary cause
+  REQUIRE(setSensitivitySettings(R"({"secondary_cause": "Not Set"})"));
+  REQUIRE(ordered_json::parse(getSensitivitySettings())["secondary_cause"] == "Not Set");
+
+  // a single effect: no summarized result
+  REQUIRE(setSensitivitySettings(R"({"effect": "[X]", "cause": "[A]_0"})"));
+  REQUIRE(runSensitivities(true));
+  results = ordered_json::parse(getSensitivityResults());
+  CAPTURE(results.dump(2));
+  REQUIRE(results["scaled"]["dimensions"].size() == 0);
+  REQUIRE_THAT(results["scaled"]["values"].get<double>(), Catch::Matchers::WithinAbs(1.0, 1e-3));
+  REQUIRE(!results.contains("summarized"));
+
+  // evaluation: the flux of R1 (k1 A) is proportional to A
+  REQUIRE(setSensitivitySettings(R"({"sub_task": "Evaluation", "effect": "Concentration Fluxes of Reactions"})"));
+  REQUIRE(runSensitivities(true));
+  results = ordered_json::parse(getSensitivityResults());
+  CAPTURE(results.dump(2));
+  size_t r1 = indexOf(results["scaled"]["dimensions"][0], "(R1).Flux");
+  REQUIRE_THAT(results["scaled"]["values"][r1].get<double>(), Catch::Matchers::WithinAbs(1.0, 1e-3));
+
+  // a time series runs
+  REQUIRE(setSensitivitySettings(R"({"sub_task": "Time-Course", "effect": "Non-Constant Concentrations of Species"})"));
+  REQUIRE(ordered_json::parse(getSensitivitySettings())["sub_task"] == "Time Series");
+  REQUIRE(runSensitivities(true));
+  REQUIRE(ordered_json::parse(getSensitivityResults())["status"] == "success");
+
+  // invalid settings fail and change nothing
+  auto before = getSensitivitySettings();
+  CCopasiMessage::clearDeque();
+  REQUIRE_FALSE(setSensitivitySettings(R"({"sub_task": "Sometimes"})"));
+  REQUIRE_FALSE(setSensitivitySettings(R"({"effect": "[NoSuchSpecies]"})"));
+  REQUIRE_FALSE(setSensitivitySettings(R"({"effect": "Initial Concentrations"})"));
+  REQUIRE(getMessages(0, "").find("not available as effect") != std::string::npos);
+  REQUIRE_FALSE(setSensitivitySettings(R"({"cause": "[A]_0", "method": {"name": "No Such Method"}})"));
+  REQUIRE(getSensitivitySettings() == before);
+  getMessages(0, "");
+
+  // a failed run: parameter estimation without experiments
+  REQUIRE(setSensitivitySettings(R"({"sub_task": "Parameter Estimation", "effect": "Not Set"})"));
+  REQUIRE_FALSE(runSensitivities(true));
+  results = ordered_json::parse(getSensitivityResults());
+  CAPTURE(results.dump(2));
+  REQUIRE(results["status"] == "error");
+  REQUIRE(!results["messages"].get<std::string>().empty());
+  getMessages(0, "");
+
+  // the next run works again
+  REQUIRE(setSensitivitySettings(R"({"sub_task": "Steady State", "effect": "[X]", "cause": "[A]_0"})"));
+  REQUIRE(runSensitivities(true));
+  REQUIRE(ordered_json::parse(getSensitivityResults())["status"] == "success");
+
+  // loading a model clears the results
+  model = loadFromFile(getTestFile("../example_files/brusselator.cps"));
+  REQUIRE(ordered_json::parse(getSensitivityResults())["messages"] == "no results");
+}
+
 TEST_CASE("Elementary flux modes", "[copasijs][efm]")
 {
   using nlohmann::ordered_json;

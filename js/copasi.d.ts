@@ -261,6 +261,40 @@ export interface LyapunovResult {
     messages?: string;
 }
 
+/** Settings of the sensitivities task. */
+export interface SensitivitySettings {
+    update_model: boolean;
+    scheduled: boolean;
+    method: { name: string; "Delta factor"?: number; "Delta minimum"?: number; [key: string]: unknown };
+    /** "Evaluation", "Steady State", "Time Series", "Parameter Estimation", "Optimization", "Cross Section" (also "Steady-State", "Time-Course") */
+    sub_task: string;
+    /** object list name, CN, or display name of a single object */
+    effect: string;
+    cause: string;
+    /** "Not Set" when there is none */
+    secondary_cause: string;
+}
+
+/** An annotated array of any number of dimensions. */
+export interface SensitivityArray {
+    /** one per effect / cause / secondary cause with more than one element */
+    dimensions: { description: string; names: string[] }[];
+    /** nested once per dimension; a number when there is none */
+    values: SensitivityValues;
+}
+export type SensitivityValues = number | SensitivityValues[];
+
+/** Result of getSensitivityResults(). */
+export interface SensitivityResult {
+    status: "success" | "error";
+    scaled?: SensitivityArray;
+    unscaled?: SensitivityArray;
+    /** 2-norm over the effects; only when the effect is a list */
+    summarized?: SensitivityArray;
+    /** error messages ("no results" before a run) */
+    messages?: string;
+}
+
 /** An elementary flux mode, as returned by getElementaryFluxModes(). */
 export interface FluxMode {
     index: number;
@@ -375,6 +409,7 @@ export default class COPASI {
         readonly LyapunovExponents: 'Lyapunov Exponents';
         readonly Scan: 'Scan';
         readonly ElementaryFluxModes: 'Elementary Flux Modes';
+        readonly Sensitivities: 'Sensitivities';
     };
 
     readonly Module: any;
@@ -490,9 +525,9 @@ export default class COPASI {
     getSteadyStateProtocol(): string;
     getSteadyStateStatus(): string;
     getStabilityAnalysis(): string;
-    /** For Optimization, MCA, LNA and Scan: the output of their own getters. */
+    /** For Optimization, MCA, LNA, Scan and Sensitivities: the output of their own getters. */
     getTaskSettings(taskName: string): object;
-    /** Optimization, MCA, LNA and Scan use their own setters; an invalid method name fails without changes. */
+    /** Optimization, MCA, LNA, Scan and Sensitivities use their own setters; an invalid method name fails without changes. */
     setTaskSettings(taskName: string, settings: object | string): boolean;
     getLNAResults(scaled?: boolean): object;
     runLNA(useInitialValues?: boolean): boolean;
@@ -500,6 +535,17 @@ export default class COPASI {
     getLyapunovResults(): LyapunovResult;
     /** Conserved moieties of the model; no task is run. */
     getMoieties(): Moiety[];
+
+    /** Settings of the sensitivities task (same as getTaskSettings('Sensitivities')). */
+    getSensitivitySettings(): SensitivitySettings;
+    /** Changes only the keys given; on failure nothing changes (reason in getMessages()). */
+    setSensitivitySettings(settings: Partial<SensitivitySettings> | string): boolean;
+    runSensitivities(useInitialValues?: boolean): boolean;
+    getSensitivityResults(): SensitivityResult;
+    getScaledSensitivities(runFirst?: boolean): SensitivityArray | null;
+    getUnscaledSensitivities(runFirst?: boolean): SensitivityArray | null;
+    /** null when the effect is a single object */
+    getSummarizedSensitivities(runFirst?: boolean): SensitivityArray | null;
 
     /** Runs the Elementary Flux Modes task; empty on error (reason in getMessages()). */
     getElementaryFluxModes(): FluxMode[];
